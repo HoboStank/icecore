@@ -1,0 +1,153 @@
+# icecore CI: the tests on Windows and Linux (M0-4), the bad-hash test on both (M2-2),
+# and a headless first run of the Linux start script that loads a test model on the CPU path (M2-3).
+name: ci
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - name: tests (pytest)
+        env:
+          ICECORE_NET_TESTS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --group dev pytest -q
+      - name: bad-hash test (M2-2), shown in full
+        env:
+          ICECORE_NET_TESTS: "1"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --group dev pytest -v -s tests/test_scripts.py tests/test_pins.py
+      - name: build the pages
+        if: hashFiles('tools/build.py') != ''
+        run: uv run --no-project --python 3.12 python tools/build.py
+      - name: private-word check (M0-2)
+        run: uv run --no-project --python 3.12 python tools/check_forbidden.py
+      - name: real-numbers check (M7-1)
+        if: hashFiles('tools/check_real.py') != ''
+        run: uv run --no-project --python 3.12 python tools/check_real.py
+
+  start-linux:
+    name: start script, Linux headless, CPU path (M2-3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ICECORE_SOURCE: ${{ github.workspace }}
+      ICECORE_NO_BROWSER: "1"
+      MODEL_URL: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      MODEL_SHA256: 74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db
+    steps:
+      - uses: actions/checkout@v7
+      - name: first run into an empty folder (bash icecore-linux.sh, no screen)
+        run: |
+          echo "ICECORE_HOME=$RUNNER_TEMP/icecore-home" >> "$GITHUB_ENV"
+          export ICECORE_HOME="$RUNNER_TEMP/icecore-home"
+          test ! -e "$ICECORE_HOME"
+          start=$(date +%s)
+          bash icecore-linux.sh </dev/null >"$RUNNER_TEMP/start-console.txt" 2>&1 &
+          pid=$!
+          url=""
+          for i in $(seq 1 300); do
+            url=$(grep -o 'http://127\.0\.0\.1:[0-9]*/' "$RUNNER_TEMP/start-console.txt" | head -1 || true)
+            if [ -n "$url" ] && curl -sf "${url}api/health" >"$RUNNER_TEMP/health.json"; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo "the start script stopped:"; cat "$RUNNER_TEMP/start-console.txt"; exit 1; fi
+            sleep 2
+          done
+          echo "----- console -----"; cat "$RUNNER_TEMP/start-console.txt"
+          echo "----- /api/health -----"; cat "$RUNNER_TEMP/health.json"; echo
+          echo "setup to health: $(( $(date +%s) - start )) s (measured)"
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['ok'] is True, d" "$RUNNER_TEMP/health.json"
+          echo "installed build: $(cat "$ICECORE_HOME/llama/icecore-build.txt")"
+          grep -q " cpu$" "$ICECORE_HOME/llama/icecore-build.txt"
+          echo "----- devices the Vulkan build saw -----"; cat "$ICECORE_HOME/logs/devices.txt" || true
+      - name: the CPU build loads a test model
+        run: |
+          M="$RUNNER_TEMP/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          curl -fL --retry 3 --retry-delay 3 -sS -o "$M" "$MODEL_URL"
+          echo "$MODEL_SHA256  $M" | sha256sum -c -
+          "$ICECORE_HOME/llama/llama-server" -m "$M" --host 127.0.0.1 --port 18191 -c 2048 \
+            >"$RUNNER_TEMP/llama-server.log" 2>&1 &
+          for i in $(seq 1 120); do
+            curl -sf http://127.0.0.1:18191/health >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:18191/health || { cat "$RUNNER_TEMP/llama-server.log"; exit 1; }
+          echo
+          curl -sf http://127.0.0.1:18191/completion -H 'Content-Type: application/json' \
+            -d '{"prompt": "The capital of France is", "n_predict": 8, "temperature": 0}' >"$RUNNER_TEMP/completion.json"
+          python3 - "$RUNNER_TEMP/completion.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print("reply:", repr(d["content"]))
+          print("llama-server's own timings:", json.dumps(d["timings"], indent=1))
+          assert d["timings"]["predicted_n"] >= 1, "no tokens"
+          EOF
+      - name: keep the logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          cp "$RUNNER_TEMP"/*.txt "$RUNNER_TEMP"/*.json "$RUNNER_TEMP"/*.log "$RUNNER_TEMP/proof/" 2>/dev/null || true
+          cp "$ICECORE_HOME/logs/"* "$RUNNER_TEMP/proof/" 2>/dev/null || true
+          ls -la "$RUNNER_TEMP/proof"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: start-linux-proof
+          path: ${{ runner.temp }}/proof
+
+  start-windows:
+    name: start script, Windows, no card (Vulkan check then CPU)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ICECORE_SOURCE: ${{ github.workspace }}
+      ICECORE_NO_BROWSER: "1"
+      ICECORE_NO_PAUSE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: first run into an empty folder (icecore-windows.bat)
+        run: |
+          export ICECORE_HOME="$(cygpath -w "$RUNNER_TEMP")\\icecore-home"
+          echo "ICECORE_HOME=$ICECORE_HOME" >> "$GITHUB_ENV"
+          start=$(date +%s)
+          cmd.exe //d //c "$(cygpath -w "$GITHUB_WORKSPACE")\\icecore-windows.bat" </dev/null >"$RUNNER_TEMP/start-console.txt" 2>&1 &
+          pid=$!
+          url=""
+          for i in $(seq 1 300); do
+            url=$(grep -o 'http://127\.0\.0\.1:[0-9]*/' "$RUNNER_TEMP/start-console.txt" | head -1 || true)
+            if [ -n "$url" ] && curl -sf "${url}api/health" >"$RUNNER_TEMP/health.json"; then break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then echo "the start script stopped:"; cat "$RUNNER_TEMP/start-console.txt"; exit 1; fi
+            sleep 2
+          done
+          echo "----- console -----"; cat "$RUNNER_TEMP/start-console.txt"
+          echo "----- /api/health -----"; cat "$RUNNER_TEMP/health.json"; echo
+          echo "setup to health: $(( $(date +%s) - start )) s (measured)"
+          python -c "import json,sys; d=json.load(open(sys.argv[1])); assert d['ok'] is True, d" "$RUNNER_TEMP/health.json"
+          echo "installed build: $(cat "$ICECORE_HOME/llama/icecore-build.txt")"
+      - name: keep the logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/proof"
+          cp "$RUNNER_TEMP"/*.txt "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/proof/" 2>/dev/null || true
+          cp "$ICECORE_HOME/logs/"* "$RUNNER_TEMP/proof/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: start-windows-proof
+          path: ${{ runner.temp }}/proof
