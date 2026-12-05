@@ -6,3 +6,4 @@ __pycache__/
 /probe/build/
 *.gguf
 .pytest_cache/
+/web/dist/

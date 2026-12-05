@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "icecore-dev",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["tools/dev_serve.py", "--port", "8710"],
+      "port": 8710,
+      "url": "http://127.0.0.1:8710"
+    }
+  ]
+}

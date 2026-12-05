@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>icecore: see inside your model</title>
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="core-mark" aria-hidden="true"></span><span class="logo">ice<b>core</b></span></div>
+  <select id="model-switch" aria-label="Model"></select>
+  <nav id="modes">
+    <a href="#/start" data-mode="start" data-tip="Your machine, the models found on it, and what fits your card.">Start</a>
+    <a href="#/model" data-mode="explore" data-tip="Take the model apart: click any part to go one level deeper.">Explore</a>
+    <a href="#/follow" data-mode="follow" data-tip="Watch one word travel through the model, traced for real on this PC.">Follow one word</a>
+    <a href="#/storage" data-mode="storage" data-tip="How the file squeezes each number into a few bits, decoded byte by byte from your file.">How it's stored</a>
+    <a href="#/project" data-mode="project" data-tip="Compare your fine-tune or LoRA with its starting model: every changed table.">Your project</a>
+    <a href="#/live" data-mode="live" data-tip="Chat with the model and watch the speed and memory, measured on this PC.">Live</a>
+    <a href="#/quiz" data-mode="quiz" data-tip="Test yourself. Every answer is worked out from the open model's file.">Quiz</a>
+  </nav>
+  <div id="legend-real" data-nonum="label" data-tip="Every number says where it came from: hover it. If this PC can't give a number, the page says so instead of guessing.">
+    <span class="kd k-read"></span>read from the file <span class="kd k-measured"></span>measured here <span class="kd k-worked"></span>worked out
+  </div>
+  <a id="help-link" href="#/help" data-mode="help" data-tip="What icecore is, how to start it, how to remove it, and why nothing leaves your PC.">Start here</a>
+</header>
+<div id="crumbs"></div>
+<main>
+  <section id="stage"></section>
+  <aside id="info"></aside>
+</main>
+<div id="tip" role="tooltip"></div>
+<script id="demo-data" type="application/json">/*__DEMO__*/</script>
+<script>/*__JS__*/</script>
+</body>
+</html>
