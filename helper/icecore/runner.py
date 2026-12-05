@@ -1,0 +1,107 @@
+"""Runs llama.cpp's own `llama-server` for chat and the Live page, on 127.0.0.1 only.
+
+One server at a time. Speeds come from the server's own per-reply timings; nothing here estimates anything.
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+EXE = "llama-server" + (".exe" if sys.platform == "win32" else "")
+FIRST_PORT = 18200          # icecore's servers use 18200-18299; never a port another program owns
+_lock = threading.Lock()
+_srv = None                 # the running server: dict(proc, port, model, args, log, started)
+
+
+def _free_port():
+    for p in range(FIRST_PORT, FIRST_PORT + 100):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError:
+                continue
+    raise RuntimeError("no free port for llama-server between 18200 and 18299")
+
+
+def status():
+    with _lock:
+        s = _srv
+    if not s:
+        return {"running": False}
+    alive = s["proc"].poll() is None
+    return {"running": alive, "port": s["port"], "model": s["model"], "args": s["args"], "started": s["started"],
+            "ready": s.get("ready", False), "exit_code": None if alive else s["proc"].returncode,
+            "log_tail": tail(s["log"], 8) if not alive or not s.get("ready") else []}
+
+
+def tail(path, n):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def start(llama_dir, model_path, args, log_dir, wait=600):
+    """Start llama-server with `args` (a list, e.g. from the fit calculator). Returns status once it answers."""
+    stop()
+    exe = os.path.join(llama_dir, EXE)
+    if not os.path.isfile(exe):
+        raise RuntimeError(f"{EXE} is not installed in the llama.cpp folder")
+    port = _free_port()
+    log = os.path.join(log_dir, "llama-server.log")
+    cmd = [exe, "-m", model_path, "--host", "127.0.0.1", "--port", str(port), "--metrics", *args]
+    fh = open(log, "w", encoding="utf-8", errors="replace")
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=llama_dir, creationflags=flags)
+    global _srv
+    with _lock:
+        _srv = {"proc": proc, "port": port, "model": model_path, "args": list(args), "log": log,
+                "started": time.strftime("%Y-%m-%d %H:%M:%S"), "cmd": cmd}
+    t0 = time.time()
+    while time.time() - t0 < wait:
+        if proc.poll() is not None:
+            raise RuntimeError("llama-server stopped while loading: " + " | ".join(tail(log, 6)))
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                if json.load(r).get("status") == "ok":
+                    _srv["ready"] = True
+                    _srv["load_seconds"] = round(time.time() - t0, 1)
+                    return status()
+        except Exception:
+            pass
+        time.sleep(0.5)
+    stop()
+    raise RuntimeError(f"llama-server did not answer within {wait} s")
+
+
+def stop():
+    global _srv
+    with _lock:
+        s, _srv = _srv, None
+    if s and s["proc"].poll() is None:
+        s["proc"].terminate()
+        try:
+            s["proc"].wait(15)
+        except subprocess.TimeoutExpired:
+            s["proc"].kill()
+    return {"running": False}
+
+
+def call(path, body=None, timeout=600):
+    """Forward one request to the running llama-server (127.0.0.1)."""
+    with _lock:
+        s = _srv
+    if not s or not s.get("ready"):
+        raise RuntimeError("no model is loaded: load one on the Live page first")
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(f"http://127.0.0.1:{s['port']}{path}", data=data,
+                                 headers={"Content-Type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read().decode("utf-8")
+    return json.loads(raw) if raw.strip().startswith(("{", "[")) else raw

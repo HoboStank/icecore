@@ -109,7 +109,7 @@ function modelInfo(sel) {
   const mix = [["attention", "look-back"], ["linear", "fast-memory"]].map(([k, t]) => [M.layers.filter(L => L.mixer === k).length, t]).filter(x => x[0]);
   showInfo({
     key: "model",
-    extra: `${M.family ? `<div class="why" style="border-color:var(--s2)"><b style="color:var(--s2)">${esc(M.family)}.</b> ${FAMILY_NOTES[M.arch]}</div>` :
+    extra: `${M.family ? `<div class="why" style="border-color:var(--s2)"><b style="color:var(--s2)">${nm(esc(M.family))}.</b> ${nm(FAMILY_NOTES[M.arch])}</div>` :
       `<div class="why" style="border-color:var(--s2)"><b style="color:var(--s2)">Generic view.</b> icecore doesn't explain "${esc(M.arch)}" models yet.
        Every part is grouped by its tables' names, and every table is shown exactly as the file stores it.</div>`}
       <h3>Real numbers from the file</h3>

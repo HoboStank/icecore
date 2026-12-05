@@ -45,7 +45,7 @@ function layerName(L) {
 
 const BLOCKS = {
   model: {
-    title: M => esc(M.name), chip: "whole model", color: "var(--s0)",
+    title: M => mname(), chip: "whole model", color: "var(--s0)",
     plain: M => `A machine that reads text and guesses the next [[token]]. Your words go in at the bottom, become lists of
       ${rk(M, "embedding_length") || "many"} numbers, climb up through ${rd(fmt(M.nLayer), "header key " + M.KN("block_count"))}
       [[layer|layers]], and come out at the top as a score for each of the ${M.vocab ? rd(fmt(M.vocab), M.vocabHow) : "possible"}

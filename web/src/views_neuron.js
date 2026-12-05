@@ -25,7 +25,7 @@ VIEWS.neuron = function (route) {
   const find = re => ts.find(t => re.test(t.name));
   const gate = find(/ffn_gate(_exps|_shexp)?\.weight$/), up = find(/ffn_up(_exps|_shexp)?\.weight$/), down = find(/ffn_down(_exps|_shexp)?\.weight$/);
   const where = kind === "experts" ? `expert ${route.expert} of layer ${L.il}` : `the ${PART_LABEL[kind].toLowerCase()} of layer ${L.il}`;
-  pane.innerHTML = `<h1>Neuron ${rd(k, "a position in the tables")} <span class="dim">of ${esc(where)}</span></h1>
+  pane.innerHTML = `<h1>Neuron ${rd(k, "a position in the tables")} <span class="dim">of ${kind === "experts" ? `expert ${rd(route.expert, "a position in the expert tables")} of layer ${rd(L.il, "tensor names blk." + L.il + ".*")}` : `the ${esc(PART_LABEL[kind].toLowerCase())} of layer ${rd(L.il, "tensor names blk." + L.il + ".*")}`}</span></h1>
     <p class="lead">Its real weights, read from your file and decoded from ${gate ? rd(gate.type, gate.name + " in the tensor table") : "its"} storage by the icecore helper.
       Hover a cell for its exact value.</p><div id="nw">${API.online ? `<div class="card dim">Reading the weights from the file…</div>` : needsHelper("this neuron's real weights")}</div>`;
   showInfo({ key: "neuron", L, tensors: [gate, up, down].filter(Boolean),

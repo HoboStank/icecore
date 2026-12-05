@@ -3,6 +3,7 @@
 const SVGNS = "http://www.w3.org/2000/svg";
 let M = null;                   // the open model (buildModel result, see arch.js)
 const VIEWS = {};               // page name -> function(route) that draws it
+const STOPPERS = [];            // pages with timers register a stop function here (called on every page change)
 const STATE = { models: null, machine: null, modelId: null };
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
@@ -54,6 +55,9 @@ function num(text, kind, how) {
 const rd = (text, how) => num(text, "read", how);
 const ms = (text, how) => num(text, "measured", how);
 const wk = (text, sum) => num(text, "worked", sum);
+// names that contain digits (model names, format names) are names, not numbers: mark them so
+const nm = (text, how) => `<span data-nonum="name"${how ? ` data-tip="${esc(how)}"` : ""}>${text}</span>`;
+const mname = () => nm(esc(M.name), "the model's name, read from general.name in its file");
 // a number the machine can't give: say so, never guess
 const NA_TEXT = "not available on this machine";
 const na = why => `<span class="na" data-kind="na" data-tip="${esc(why || NA_TEXT)}">${NA_TEXT}</span>`;

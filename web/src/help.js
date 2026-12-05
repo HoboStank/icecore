@@ -1,0 +1,42 @@
+"use strict";
+// "Start here": what icecore is, how to start it, the "do you want to run this?" prompt, removing it, privacy.
+
+VIEWS.help = function () {
+  const pane = newPane();
+  pane.dataset.cols = "0,0,1,1";
+  pane.innerHTML = `<h1>Start here</h1>
+    <p class="lead">icecore lets you look inside an AI model file on your own PC: every layer, every table, the real router picks
+      and next-word scores, with real numbers only.</p>
+    <div class="card"><h3>What icecore is</h3>
+      <p>A small helper program plus these pages. The helper reads your model files (the GGUF files that Ollama, LM Studio and
+      llama.cpp use) and your machine, and runs llama.cpp to trace a word through the model. The pages show what it found.</p>
+      <p>Every number says where it came from. Hover it: <span class="kd k-read"></span><b>read</b> from the model file,
+      <span class="kd k-measured"></span><b>measured</b> on this PC, or <span class="kd k-worked"></span><b>worked out</b> from those,
+      with the sum shown. If your PC can't give a number, the page says "${NA_TEXT}" instead of guessing.</p></div>
+    <div class="card"><h3>Starting it</h3>
+      <p><b>Windows:</b> double-click <code>icecore-windows.bat</code>. <b>Linux:</b> open a terminal in its folder and run
+      <code>bash icecore-linux.sh</code>.</p>
+      <p>The first run sets everything up in one folder and opens this page in your browser. It downloads three things, each
+      checked against its published fingerprint (<code>sha256</code>): <code>uv</code> (which brings its own Python), the icecore helper, and the
+      official llama.cpp build for your graphics card (NVIDIA, other cards through Vulkan, or CPU only). Later runs just start it.
+      No admin rights are needed.</p></div>
+    <div class="card"><h3>"Do you want to run this?"</h3>
+      <p>Windows may warn you that <code>icecore-windows.bat</code> is from an unknown publisher. That's because it isn't signed:
+      signing costs money every year, and icecore is free. The script is short plain text and all of icecore's code is public, so
+      you can read it (or ask someone you trust to) and decide for yourself. Files the script downloads by itself don't get that
+      warning.</p></div>
+    <div class="card"><h3>Removing it</h3>
+      <p>Everything lives in one folder: <code>%LOCALAPPDATA%\\icecore</code> on Windows, <code>~/.local/share/icecore</code> on Linux.
+      Close icecore's window and delete that folder: that's all. Your model files are never moved or changed.</p></div>
+    <div class="card"><h3>Nothing leaves your PC</h3>
+      <p>The helper only listens on <code>127.0.0.1</code>, so no other computer can reach it. It never goes online except for the
+      first-run downloads, and it sends no data anywhere: no account, no telemetry. It logs every connection it makes, and the Start
+      page shows the count.</p></div>`;
+  showInfo({ key: "model", title: "icecore in one minute", chip: "start here",
+    plain: `Start it with the script. On Start, pick one of your models (or add a file). Then explore it
+      from the whole model down to one neuron, follow one word through it, see how its numbers are stored, chat with it on Live, and
+      compare your fine-tune with its starting model on Your project.`,
+    why: `This version explains <span data-nonum="name">Llama, Qwen 2 / 2.5 / 3 (and the Qwen 3 mixture of experts), Gemma 3, Phi and Qwen4</span>. Any other GGUF opens
+      too: every table is shown, and parts icecore can't explain yet say so.`,
+    buttons: [["Start: your machine", "#/start"], ["Explore", "#/model"]] });
+};

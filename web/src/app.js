@@ -76,7 +76,6 @@ function crumbs(r) {
   $$("#modes a").forEach(a => a.classList.toggle("on", a.dataset.mode === mode));
 }
 let CURRENT_ROUTE = null;
-const STOPPERS = [];   // pages with timers register a stop function here
 function render() {
   const r = parseRoute();
   const sameView = CURRENT_ROUTE && CURRENT_ROUTE.view === r.view && CURRENT_ROUTE.il === r.il;
