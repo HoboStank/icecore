@@ -92,6 +92,13 @@ decoded with `ggml_get_type_traits(type)->to_float` (F32 copied as is). A row is
 the other dimensions. Floats are printed with `%.9g`, which gives every float32 back exactly.
 
 ## Checks
-- `probe/check_tokenize.py`: 15 varied sentences against `llama-tokenize` (M1-4).
+- `probe/check_tokenize.py`: 15 varied sentences against `llama-tokenize` (M1-4): 30 of 30 on a BPE model
+  (Qwen4) and a SentencePiece model (Gemma 3), and 30 of 30 on llama.cpp's own vocab files (qwen2, llama-spm).
+- M4-1, router picks against the lab's `llama-expert-log` (Qwen4, CUDA, same prompts and settings): the probe's
+  source built against the same engine as `llama-expert-log` matches it pick for pick (30720 of 30720, router
+  weights equal). The official b13019 build routes 66% of token-layer cells the same as that older engine
+  (59b7165): llama.cpp changed its CUDA small-batch matmul kernels in between, layer outputs differ from layer 0 on
+  (relative 1.8e-4), and the first flip per token is almost always the lowest-ranked of the 8 picks (a near-tie).
+  So picks are only comparable within one llama.cpp build; the probe states its build in every answer.
 - `tests/test_probe.py`: version, errors, tokenize, weights against the `gguf` package (max difference 0), a CPU
   trace; a MoE trace with `ICECORE_TEST_MOE=1`. Skips when the probe, the libraries or the models are missing.
