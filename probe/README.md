@@ -51,40 +51,62 @@ it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style esc
 `--no-parse-special`, `--no-escape` change that. `--file` holds one text per line. Pieces are printed with special
 tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `piece_hex`.
 
-### `trace -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c 2048] [-b 512] [-ub 512] [-fa auto] [--n-cpu-moe N]`
+### `trace -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c 2048] [-b 512] [-ub 512] [-fa auto] ...`
 One prompt through the model with llama.cpp's eval callback (`cb_eval`). The prompt is used as given (no escapes;
 `--file` reads it from a file byte for byte), tokenised like llama-server (BOS if the model asks, special tokens
 parsed). `--chat` renders it first with `llama_chat_apply_template` (llama.cpp's built-in templates).
 
-- Router picks: tensor `ffn_moe_topk-<layer>` (I32, the experts chosen for each token, in the router's order) and
-  the weights from the last of `ffn_moe_weights`, `_softmax`, `_norm`, `_scaled` the graph has (the number each
-  expert's output is multiplied by). Same names for `qwen3moe` and `qwen4exp` at b13019 (`build_moe_ffn`).
+**It reads the prompt exactly the way llama-server does, and proves that looking changed nothing:**
+- `--split server` (default): the prompt is cut into the same graph runs as llama-server b13019. For models whose
+  memory cannot be rolled back (recurrent or hybrid layers, like Qwen4) or that use sliding-window attention (like
+  Gemma 3), the server ends a batch 4 + n_ubatch and 4 tokens before the end (to save a checkpoint there), so the
+  last 4 tokens are a run of their own. This matters: Qwen4's numbers depend on how the prompt is batched (one
+  21-token prompt read in one batch gave a top probability of 0.53 to 0.55, read as 17 + 4 tokens 0.69).
+  `--split none`: runs of n_ubatch tokens. `settings.graph_runs` lists the run sizes used.
+- Output only at the last token (default, like llama-server), so llama.cpp runs the last layer for that token only
+  and earlier tokens show `null` there. `--all-outputs` runs every token through the last layer (the full grid, as
+  llama-expert-log does); the next-word numbers can then move slightly for batch-sensitive models.
+- What is observed: each layer's output (`l_out-<layer>`; `l_last-<layer>` for `qwen4exp`) and the END of each
+  router chain (the final router weights, after their reshape). The expert ids are read from the
+  `ffn_moe_topk-<layer>` tensor through the sources of that end node, without observing it. Observing
+  `ffn_moe_topk` itself splits the graph inside the fused top-k kernel and changes the result (on Qwen4, a 4-token
+  batch went from 0.69 to 0.49); `--observe router-split,out` does it that way anyway (how llama-expert-log reads).
+  A discovery pass (one token, nothing observed, then forgotten) finds the end node's name per layer.
+- `observation_check`: the prompt is run a second time with the callback observing nothing and every logit of the
+  last token is compared bit for bit with the traced run (`logits_identical`, `max_abs_logit_diff`). `next.top`
+  comes from that unobserved run. `--no-check` skips it.
+
+What the numbers are:
+- Router picks: the experts chosen for each token, in the router's order, and the weights from the last of
+  `ffn_moe_weights`, `_softmax`, `_norm`, `_scaled` the graph has (the number each expert's output is multiplied
+  by). Same names for `qwen3moe` and `qwen4exp` at b13019 (`build_moe_ffn`).
 - Layer output size: the L2 norm (square root of the sum of squares, summed in float64) of one token's row of the
-  layer output: `l_out-<layer>` (n_embd values) for most models; for `qwen4exp`, whose residual is hc copies wide,
-  `l_last-<layer>` (all n_embd x hc values).
-- Every token is decoded with an output requested, so the last layer runs every token (the graph otherwise crops it
-  to the output rows). Chunks are `min(n_batch, n_ubatch)` tokens, one graph run each.
+  layer output: n_embd values for most models; for `qwen4exp`, whose residual is hc copies wide, all n_embd x hc
+  values (`out_values_per_token` says how many; it is measured on layer 0).
 - Next words: the last token's logits, softmax over the whole vocabulary in float64 (temperature 1), top K by logit.
 - `ran_on` is the buffer type the observed tensor lived in (for example `CUDA0`, `Vulkan0`, `CPU`).
-- Note: asking the callback for a tensor splits the graph there, so fused kernels around it are not used. Values
-  can differ from a plain run in the last bits (see the M4-2 check).
 
-Output shape (abridged):
+Output shape:
 
     {"ok": true, "command": "trace", "probe": {"name", "version", "llama_build"},
-     "model": {"path", "arch", "desc", "n_layer", "n_embd", "n_vocab", "n_expert", "n_expert_used"},
+     "model": {"path", "arch", "desc", "n_layer", "n_embd", "n_vocab", "n_expert", "n_expert_used",
+               "recurrent_or_hybrid", "n_swa"},
      "settings": {"n_gpu_layers", "n_cpu_moe", "n_ctx", "n_batch", "n_ubatch", "flash_attn", "threads", "chat",
-                  "chat_template", "add_special", "parse_special", "outputs"},
+                  "chat_template", "add_special", "parse_special", "split", "graph_runs": [int], "outputs",
+                  "callback", "observe"},
      "system": {"backends_from", "system_info", "devices": [{"name", "description", "type",
                 "memory_free_bytes", "memory_total_bytes"}]},
      "prompt": str, "text": str (what was tokenised),
      "tokens": [{"i", "id", "piece", ("piece_hex")}],
-     "layer_out_norm_is": str, "router_weights_are": str,
-     "layers": [{"layer", "out_tensor", "out_values_per_token", "ran_on", "out_norm": [per token],
-                 "router": null | {"weights_tensor", "ran_on", "experts": [[k ids] per token],
-                                   "weights": [[k floats] per token]}}],
-     "next": {"after_token", "probs_are", "top": [{"id", "piece", "logit", "logprob", "prob"}]},
-     "timing_ms": {"load", "decode_with_callback", "note"}}
+     "layer_out_norm_is": str, "router_weights_are": str, "null_means": str,
+     "layers": [{"layer", "out_tensor", "out_values_per_token", "ran_on",
+                 "out_norm": [float | null per token],
+                 "router": null (dense layer) | {"weights_tensor", "ran_on",
+                                                 "experts": [[k ints] | null per token],
+                                                 "weights": [[k floats] | null per token]}}],
+     "next": {"after_token", "probs_are", "top": [{"id", "piece", ("piece_hex"), "logit", "logprob", "prob"}]},
+     "observation_check": {"done", "logits_identical", "max_abs_logit_diff", "what"},
+     "timing_ms": {"load", "decode", "note"}}
 
 ### `weights -m MODEL -t TENSOR --rows i,j,...`
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
@@ -100,5 +122,6 @@ the other dimensions. Floats are printed with `%.9g`, which gives every float32 
   (59b7165): llama.cpp changed its CUDA small-batch matmul kernels in between, layer outputs differ from layer 0 on
   (relative 1.8e-4), and the first flip per token is almost always the lowest-ranked of the 8 picks (a near-tie).
   So picks are only comparable within one llama.cpp build; the probe states its build in every answer.
+  (Run then the way llama-expert-log reads: `--split none --all-outputs --observe router-split,out`.)
 - `tests/test_probe.py`: version, errors, tokenize, weights against the `gguf` package (max difference 0), a CPU
   trace; a MoE trace with `ICECORE_TEST_MOE=1`. Skips when the probe, the libraries or the models are missing.

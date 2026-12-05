@@ -126,12 +126,23 @@ def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_specia
 
 
 def trace(model, prompt, home=None, ngl=99, top=10, chat=False, ctx=2048, batch=512, ubatch=512, flash_attn="auto",
-          n_cpu_moe=0, threads=0, timeout=1800):
-    """One prompt through the model: tokens, per-layer router picks and output sizes, top-K next words."""
+          n_cpu_moe=0, threads=0, split="server", all_outputs=False, check=True, timeout=1800):
+    """One prompt through the model: tokens, per-layer router picks and output sizes, top-K next words.
+
+    Defaults read the prompt exactly as llama-server does (split="server": the same graph runs; output only at the
+    last token, so the last layer runs only that token and earlier tokens show null there). all_outputs=True runs
+    every token through the last layer too (the full grid; the next-word numbers can then differ slightly for
+    batch-sensitive models). check=True runs the prompt a second time without observing and reports in
+    observation_check whether every logit came out identical.
+    """
     args = ["trace", "-m", model, "-ngl", ngl, "--top", top, "-c", ctx, "-b", batch, "-ub", ubatch,
-            "-fa", flash_attn]
+            "-fa", flash_attn, "--split", split]
     if chat:
         args.append("--chat")
+    if all_outputs:
+        args.append("--all-outputs")
+    if not check:
+        args.append("--no-check")
     if n_cpu_moe:
         args += ["--n-cpu-moe", n_cpu_moe]
     if threads:

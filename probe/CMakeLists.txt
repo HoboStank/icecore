@@ -86,8 +86,9 @@ else()
         target_link_libraries(icecore-probe PRIVATE "${_so}")
     endforeach()
     # find the release libraries next to the probe, or in ../llama (the install folder layout)
-    set_target_properties(icecore-probe PROPERTIES BUILD_RPATH "${LLAMA_LIB_DIR}"
-                          INSTALL_RPATH "\$ORIGIN:\$ORIGIN/../llama" BUILD_WITH_INSTALL_RPATH OFF)
+    # (the build folder's binary is the one CI uploads, so it carries both)
+    set_target_properties(icecore-probe PROPERTIES BUILD_RPATH "\$ORIGIN;\$ORIGIN/../llama;${LLAMA_LIB_DIR}"
+                          INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../llama")
     target_link_options(icecore-probe PRIVATE "-Wl,--disable-new-dtags")
     target_compile_options(icecore-probe PRIVATE -Wall)
     target_compile_definitions(icecore-probe PRIVATE _GNU_SOURCE)

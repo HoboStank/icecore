@@ -100,10 +100,15 @@ def test_trace_small_model_on_cpu():
     d = probe.trace(model, "The capital of France is", ngl=0, top=5)
     n = len(d["tokens"])
     assert n == 5 and d["model"]["n_layer"] == len(d["layers"]) == 24
-    for L in d["layers"]:
+    for L in d["layers"][:-1]:
         assert len(L["out_norm"]) == n and all(x > 0 for x in L["out_norm"])
         assert L["router"] is None          # a dense model has no router
         assert L["ran_on"] == "CPU"
+    # like llama-server, only the last token has an output, so the last layer runs only that token
+    assert d["layers"][-1]["out_norm"][:-1] == [None] * (n - 1) and d["layers"][-1]["out_norm"][-1] > 0
+    assert d["observation_check"]["done"] and d["observation_check"]["logits_identical"] is True
+    full = probe.trace(model, "The capital of France is", ngl=0, top=5, all_outputs=True, check=False)
+    assert all(x > 0 for x in full["layers"][-1]["out_norm"])
     top = d["next"]["top"]
     assert len(top) == 5
     assert all(top[i]["logit"] >= top[i + 1]["logit"] for i in range(4))
@@ -115,8 +120,9 @@ def test_trace_moe_router_picks():
     if not os.environ.get("ICECORE_TEST_MOE"):
         pytest.skip("set ICECORE_TEST_MOE=1 to load the 18 GB MoE test model")
     model = need(os.path.join(MODELS, "Qwen3-30B-A3B-Q4_K_M.gguf"))
-    d = probe.trace(model, "Hello there", ngl=99, top=3)
+    d = probe.trace(model, "Hello there", ngl=99, top=3, all_outputs=True)
     n = len(d["tokens"])
+    assert d["observation_check"]["logits_identical"] is True
     for L in d["layers"]:
         R = L["router"]
         assert len(R["experts"]) == n and all(len(e) == 8 for e in R["experts"])

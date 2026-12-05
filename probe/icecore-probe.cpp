@@ -2,6 +2,7 @@
 //
 //   icecore-probe tokenize -m MODEL (-p TEXT | --file FILE) [--no-bos] [--no-parse-special] [--no-escape]
 //   icecore-probe trace    -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c N] [-b N] [-ub N] [-fa on|off|auto]
+//                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [--no-callback]
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
 //                   --threads N, -v (llama.cpp log on stderr)
@@ -25,6 +26,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -130,10 +132,10 @@ static std::string jnum(double v, int digits = 9) {
 // ------------------------------------------------------------------ arguments
 
 struct args_t {
-    std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto";
+    std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
-    bool all_outputs = true;
+    bool all_outputs = false, plain = false, no_check = false;
 };
 
 static std::vector<std::string> utf8_argv(int argc, char ** argv) {
@@ -191,7 +193,11 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "--no-bos") r.no_bos = true;
         else if (o == "--no-parse-special") r.no_parse_special = true;
         else if (o == "--no-escape") r.no_escape = true;
-        else if (o == "--last-output-only") r.all_outputs = false;
+        else if (o == "--all-outputs") r.all_outputs = true;
+        else if (o == "--split") r.split = val();
+        else if (o == "--observe") r.observe = val();
+        else if (o == "--no-callback") r.plain = true;
+        else if (o == "--no-check") r.no_check = true;
         else if (o == "-v" || o == "--verbose") r.verbose = true;
         else throw probe_error("unknown option '" + o + "'");
     }
@@ -461,24 +467,34 @@ static int name_layer(const char * name, const char * prefix) {
 }
 
 struct layer_rec {
-    std::vector<std::vector<int32_t>> experts;   // [token][k]
+    std::vector<std::vector<int32_t>> experts;   // [token][k], empty = not computed for that token
     std::vector<std::vector<float>>   weights;   // [token][k]
-    int  w_rank = -1;
-    std::vector<double> norm;                    // [token]
+    std::vector<int> w_rank;                     // [token] rank in W_NAMES of the weights kept, -1 none
+    std::vector<double> norm;                    // [token], NaN = not computed
     std::string out_name, ran_on, topk_ran_on;
+    int final_w_rank = -1;
     int64_t out_values = 0;
-    int topk_seen = 0, out_seen = 0;
+    int topk_seen = 0, out_seen = 0;             // in the current graph run
 };
 
 struct trace_state {
     int n_layer = 0;
-    int pos0 = 0, n_tok = 0;     // current decode chunk
+    int pos0 = 0, n_tok = 0;     // current graph run: first position and token count
+    std::vector<int> out_pos;    // positions of the tokens with an output requested in this run
     int n_total = 0;
     std::vector<layer_rec> layers;
     std::string out_prefix = "l_out-";
     std::vector<uint8_t> raw;
     std::string bad;
     int extra_topk = 0;
+    bool obs_topk = false, obs_weights = false, obs_out = true;   // obs_topk/obs_weights: the old, splitting way
+    bool obs_router_end = true;  // observe only the end of each router chain, read the ids through its sources
+    bool passive = false;        // check pass: observe nothing
+    bool discover = false;       // discovery pass: observe nothing, record the graph's node names
+    std::vector<std::string> seen_names;
+    std::map<std::string, std::pair<int, int>> router_end;   // node name -> (layer, rank in W_NAMES)
+    int64_t out_row_values = 0;  // values per token of the layer output, measured on layer 0 (never cropped)
+    int64_t n_used = 0;          // experts per token, from the first ffn_moe_topk seen
 };
 
 static float read_f(const uint8_t * p, ggml_type t) {
@@ -493,16 +509,106 @@ static std::string where(const ggml_tensor * t) {
     return "unknown";
 }
 
-// the token axis of an activation is its last axis with size > 1 that equals the chunk's token count
-static int token_axis(const ggml_tensor * t, int n_tok) {
-    for (int d = GGML_MAX_DIMS - 1; d >= 1; --d) {
-        if (t->ne[d] == n_tok) {
+// The rows of one observed tensor in this graph run: every token of the run, or, in the last layer (cropped by
+// llama.cpp to the tokens whose output is requested), only those. per_row is the number of values one token has in
+// this tensor (measured, see trace_state). Sets axis (the token axis; GGML_MAX_DIMS when there is one row) and the
+// prompt position of each row. False if the shape fits neither.
+static bool row_positions(const trace_state * s, const ggml_tensor * t, int64_t per_row, int & axis,
+                          std::vector<int> & pos) {
+    pos.clear();
+    axis = -1;
+    if (per_row <= 0 || ggml_nelements(t) % per_row != 0) return false;
+    const int64_t rows = ggml_nelements(t) / per_row;
+    if (rows == s->n_tok) {
+        for (int k = 0; k < s->n_tok; ++k) pos.push_back(s->pos0 + k);
+    } else if (rows == (int64_t) s->out_pos.size()) {
+        pos = s->out_pos;
+    } else {
+        return false;
+    }
+    if (rows == 1) { axis = GGML_MAX_DIMS; return true; }
+    int64_t below = 1;
+    for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+        if (below == per_row && t->ne[d] == rows) {
             bool rest_one = true;
             for (int e = d + 1; e < GGML_MAX_DIMS; ++e) if (t->ne[e] != 1) rest_one = false;
-            if (rest_one) return d;
+            if (rest_one) { axis = d; return true; }
         }
+        below *= t->ne[d];
     }
-    return n_tok == 1 ? GGML_MAX_DIMS : -1;   // one token: every axis belongs to it
+    return false;
+}
+
+// values of row k (all axes except the token axis), in ggml order
+static void row_values(const ggml_tensor * t, const uint8_t * data, int axis, int k, std::vector<float> & out) {
+    const int64_t per = ggml_nelements(t) / (axis < GGML_MAX_DIMS ? t->ne[axis] : 1);
+    out.resize(per);
+    for (int64_t e = 0; e < per; ++e) {
+        int64_t idx[GGML_MAX_DIMS] = { 0, 0, 0, 0 };
+        int64_t rem = e;
+        for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+            if (d == axis) continue;
+            idx[d] = rem % t->ne[d];
+            rem /= t->ne[d];
+        }
+        if (axis < GGML_MAX_DIMS) idx[axis] = k;
+        size_t off = 0;
+        for (int d = 0; d < GGML_MAX_DIMS; ++d) off += idx[d] * t->nb[d];
+        out[e] = read_f(data + off, t->type);
+    }
+}
+
+// the tensor named `name` among t's sources (depth-first, a few steps back), or nullptr
+static const ggml_tensor * find_src(const ggml_tensor * t, const std::string & name, int depth = 12) {
+    if (!t || depth < 0) return nullptr;
+    if (name == t->name) return t;
+    for (int i = 0; i < GGML_MAX_SRC; ++i) {
+        if (const ggml_tensor * f = find_src(t->src[i], name, depth - 1)) return f;
+    }
+    return find_src(t->view_src, name, depth - 1);
+}
+
+// The end of a router chain (the final weights, after any reshape): read its weights, and the expert ids from the
+// ffn_moe_topk tensor it was built from. Observing only the end keeps fused router kernels whole.
+static bool router_end_cb(trace_state * s, const ggml_tensor * t, int il, int rank) {
+    if (il < 0 || il >= s->n_layer) return true;
+    auto & L = s->layers[il];
+    const ggml_tensor * topk = find_src(t, "ffn_moe_topk-" + std::to_string(il));
+    if (!topk || topk->type != GGML_TYPE_I32 || topk->nb[0] != sizeof(int32_t) || topk->ne[2] != 1) {
+        s->bad = fmt("cannot find the expert ids (ffn_moe_topk-%d) behind %s", il, t->name);
+        return true;
+    }
+    int axis = -1;
+    std::vector<int> pos;
+    if (!row_positions(s, topk, topk->ne[0], axis, pos) || topk->ne[1] != (int64_t) pos.size()) {
+        s->bad = fmt("unexpected layout for ffn_moe_topk-%d in a run of %d tokens", il, s->n_tok);
+        return true;
+    }
+    if (!s->n_used) s->n_used = topk->ne[0];
+    std::vector<uint8_t> ids(ggml_nbytes(topk));
+    ggml_backend_tensor_get(topk, ids.data(), 0, ids.size());
+    for (size_t k = 0; k < pos.size(); ++k) {
+        const int32_t * p = (const int32_t *) (ids.data() + k * topk->nb[1]);
+        L.experts[pos[k]].assign(p, p + topk->ne[0]);
+    }
+    L.topk_seen++;
+    L.topk_ran_on = where(topk);
+    std::vector<int> wpos;
+    if ((t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16) || !row_positions(s, t, topk->ne[0], axis, wpos) ||
+        wpos != pos) {
+        s->bad = fmt("unexpected layout for %s in a run of %d tokens", t->name, s->n_tok);
+        return true;
+    }
+    s->raw.resize(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, s->raw.data(), 0, s->raw.size());
+    std::vector<float> v;
+    for (size_t k = 0; k < pos.size(); ++k) {
+        row_values(t, s->raw.data(), axis, (int) k, v);
+        L.weights[pos[k]] = v;
+        L.w_rank[pos[k]] = rank;
+    }
+    L.final_w_rank = std::max(L.final_w_rank, rank);
+    return true;
 }
 
 static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
@@ -512,105 +618,122 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     int il_w = -1, rank = -1;
     for (int r = 0; r < 4 && il_w < 0; ++r) { il_w = name_layer(name, W_NAMES[r]); rank = r; }
     const int il_out = name_layer(name, s->out_prefix.c_str());
-    if (ask) return il_topk >= 0 || il_w >= 0 || il_out >= 0;
+    if (ask && s->passive) return false;
+    if (ask && s->discover) {
+        s->seen_names.push_back(name);
+        return false;
+    }
+    const auto re = s->obs_router_end ? s->router_end.find(name) : s->router_end.end();
+    if (ask) {
+        return (s->obs_topk && il_topk >= 0) || (s->obs_weights && il_w >= 0) || (s->obs_out && il_out >= 0) ||
+               re != s->router_end.end();
+    }
     if (!s->bad.empty()) return true;
+    if (ggml_nelements(t) == 0) return true;   // a layer cropped to no rows in this run
+    if (re != s->router_end.end()) return router_end_cb(s, t, re->second.first, re->second.second);
 
+    const int il = il_topk >= 0 ? il_topk : il_w >= 0 ? il_w : il_out;
+    if (il >= s->n_layer) {                      // e.g. an MTP block after the trunk
+        if (il_topk >= 0) s->extra_topk++;
+        return true;
+    }
+    auto & L = s->layers[il];
+    int axis = -1;
+    std::vector<int> pos;
     const size_t span = ggml_nbytes(t);
+
     if (il_topk >= 0) {
-        if (il_topk >= s->n_layer) { s->extra_topk++; return true; }
-        if (t->type != GGML_TYPE_I32 || t->ne[1] != s->n_tok || t->ne[2] != 1 || t->ne[3] != 1 ||
-            t->nb[0] != sizeof(int32_t)) {
-            s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld] (%s)", name, (long long) t->ne[0],
-                         (long long) t->ne[1], (long long) t->ne[2], ggml_type_name(t->type));
-            return true;
-        }
-        s->raw.resize(span);
-        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
-        auto & L = s->layers[il_topk];
-        for (int k = 0; k < s->n_tok; ++k) {
-            const int32_t * ids = (const int32_t *) (s->raw.data() + (size_t) k * t->nb[1]);
-            L.experts[s->pos0 + k].assign(ids, ids + t->ne[0]);
-        }
-        L.topk_seen++;
-        L.topk_ran_on = where(t);
-        return true;
-    }
-    if (il_w >= 0) {
-        if (il_w >= s->n_layer) return true;
-        auto & L = s->layers[il_w];
-        if (rank < L.w_rank) return true;
-        // [1, n_used, n_tok] or [n_used, n_tok]
-        const int ax = token_axis(t, s->n_tok);
-        if (ax < 0 || (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) {
-            s->bad = fmt("unexpected layout for %s", name);
-            return true;
-        }
-        s->raw.resize(span);
-        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
-        const int64_t per = ggml_nelements(t) / s->n_tok;
-        for (int k = 0; k < s->n_tok; ++k) {
-            std::vector<float> w;
-            w.reserve(per);
-            for (int64_t e = 0; e < per; ++e) {
-                int64_t idx[GGML_MAX_DIMS] = { 0, 0, 0, 0 };
-                int64_t rem = e;
-                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
-                    if (d == ax) continue;
-                    idx[d] = rem % t->ne[d];
-                    rem /= t->ne[d];
-                }
-                if (ax < GGML_MAX_DIMS) idx[ax] = k;
-                size_t off = 0;
-                for (int d = 0; d < GGML_MAX_DIMS; ++d) off += idx[d] * t->nb[d];
-                w.push_back(read_f(s->raw.data() + off, t->type));
-            }
-            L.weights[s->pos0 + k] = w;
-        }
-        L.w_rank = rank;
-        return true;
-    }
-    if (il_out >= 0) {
-        if (il_out >= s->n_layer) return true;
-        auto & L = s->layers[il_out];
-        const int ax = token_axis(t, s->n_tok);
-        if (ax < 0 || (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16)) {
-            s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld, %lld] with %d tokens", name,
-                         (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+        if (t->type != GGML_TYPE_I32 || t->ne[2] != 1 || t->ne[3] != 1 || t->nb[0] != sizeof(int32_t) ||
+            !row_positions(s, t, t->ne[0], axis, pos) || t->ne[1] != (int64_t) pos.size()) {
+            s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld] (%s) in a run of %d tokens", name,
+                         (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], ggml_type_name(t->type),
                          s->n_tok);
             return true;
         }
         s->raw.resize(span);
-        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
-        const int64_t per = ggml_nelements(t) / s->n_tok;
-        for (int k = 0; k < s->n_tok; ++k) {
-            double sum = 0.0;
-            for (int64_t e = 0; e < per; ++e) {
-                int64_t idx[GGML_MAX_DIMS] = { 0, 0, 0, 0 };
-                int64_t rem = e;
-                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
-                    if (d == ax) continue;
-                    idx[d] = rem % t->ne[d];
-                    rem /= t->ne[d];
-                }
-                if (ax < GGML_MAX_DIMS) idx[ax] = k;
-                size_t off = 0;
-                for (int d = 0; d < GGML_MAX_DIMS; ++d) off += idx[d] * t->nb[d];
-                const double v = read_f(s->raw.data() + off, t->type);
-                sum += v * v;
-            }
-            L.norm[s->pos0 + k] = std::sqrt(sum);
+        ggml_backend_tensor_get(t, s->raw.data(), 0, span);   // one read of the (possibly strided) span
+        for (size_t k = 0; k < pos.size(); ++k) {
+            const int32_t * ids = (const int32_t *) (s->raw.data() + k * t->nb[1]);
+            L.experts[pos[k]].assign(ids, ids + t->ne[0]);
         }
-        L.out_values = per;
-        L.out_name = name;
-        L.ran_on = where(t);
-        L.out_seen++;
+        L.topk_seen++;
+        L.topk_ran_on = where(t);
+        if (!s->n_used) s->n_used = t->ne[0];
         return true;
     }
+    if (il_w >= 0) {
+        if ((t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16) || !s->n_used ||
+            !row_positions(s, t, s->n_used, axis, pos)) {
+            s->bad = fmt("unexpected layout for %s in a run of %d tokens", name, s->n_tok);
+            return true;
+        }
+        s->raw.resize(span);
+        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
+        std::vector<float> v;
+        for (size_t k = 0; k < pos.size(); ++k) {
+            if (rank < L.w_rank[pos[k]]) continue;   // an earlier step of the chain arriving late
+            row_values(t, s->raw.data(), axis, (int) k, v);
+            L.weights[pos[k]] = v;
+            L.w_rank[pos[k]] = rank;
+        }
+        L.final_w_rank = std::max(L.final_w_rank, rank);
+        return true;
+    }
+    // layer output; layer 0 is never cropped, so it tells how many values one token has
+    if (il == 0 && s->n_tok > 0 && ggml_nelements(t) % s->n_tok == 0) s->out_row_values = ggml_nelements(t) / s->n_tok;
+    if ((t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16) ||
+        !row_positions(s, t, s->out_row_values, axis, pos)) {
+        s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld, %lld] in a run of %d tokens", name,
+                     (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], s->n_tok);
+        return true;
+    }
+    s->raw.resize(span);
+    ggml_backend_tensor_get(t, s->raw.data(), 0, span);
+    std::vector<float> v;
+    for (size_t k = 0; k < pos.size(); ++k) {
+        row_values(t, s->raw.data(), axis, (int) k, v);
+        double sum = 0.0;
+        for (float x : v) sum += (double) x * (double) x;
+        L.norm[pos[k]] = std::sqrt(sum);
+    }
+    L.out_values = (int64_t) v.size();
+    L.out_name = name;
+    L.ran_on = where(t);
+    L.out_seen++;
     return true;
+}
+
+// How llama-server b13019 cuts a prompt into decode calls (tools/server/server-context.cpp): batches of up to n_batch
+// tokens, and, when the model's memory cannot be rolled back (recurrent or hybrid layers) or it uses sliding-window
+// attention, the last 4 + n_ubatch and the last 4 tokens end a batch, so a checkpoint can be saved there. llama.cpp
+// then runs each call in pieces of n_ubatch. Returns the sizes of the graph runs.
+static std::vector<int> server_split(int n, int n_batch, int n_ubatch, bool checkpoints) {
+    std::vector<int> calls;
+    int p = 0;
+    while (p < n) {
+        int cnt = 0;
+        while (p < n && cnt < n_batch) {
+            ++p; ++cnt;
+            bool brk = false;
+            if (checkpoints) {
+                for (int off : { 4 + n_ubatch, 4 }) {
+                    if (n == p + std::min(n_batch, off)) brk = true;
+                }
+            }
+            if (brk) break;
+        }
+        calls.push_back(cnt);
+    }
+    std::vector<int> runs;
+    for (int c : calls) {
+        for (int q = 0; q < c; q += n_ubatch) runs.push_back(std::min(n_ubatch, c - q));
+    }
+    return runs;
 }
 
 static std::string cmd_trace(const args_t & a) {
     if (a.prompt.empty() && a.file.empty()) throw probe_error("trace needs -p PROMPT (or --file with the prompt)");
+    if (a.split != "server" && a.split != "none") throw probe_error("--split takes server or none");
     load_backends(a);
     std::string prompt = a.prompt.empty() ? read_file(a.file) : a.prompt;
 
@@ -635,6 +758,20 @@ static std::string cmd_trace(const args_t & a) {
 
     trace_state st;
     st.n_layer = llama_model_n_layer(model);
+    // --observe: "router" (the end of each router chain only; default), "router-split" (the ffn_moe_topk and
+    // weights tensors themselves, which splits fused router kernels: the way llama-expert-log reads them), "out"
+    st.obs_router_end = false;
+    st.obs_out = false;
+    {
+        std::stringstream ss(a.observe);
+        std::string w;
+        while (std::getline(ss, w, ',')) {
+            if (w == "router") st.obs_router_end = true;
+            else if (w == "router-split") { st.obs_topk = true; st.obs_weights = true; }
+            else if (w == "out") st.obs_out = true;
+            else if (!w.empty()) { llama_model_free(model); throw probe_error("--observe takes router, router-split, out"); }
+        }
+    }
     if (arch == "qwen4exp") st.out_prefix = "l_last-";   // its layer output is the hc-wide residual, named l_last
 
     // the text that goes in: the prompt as given, or rendered with the model's own chat template
@@ -658,15 +795,14 @@ static std::string cmd_trace(const args_t & a) {
         text.assign(buf.data(), n);
         tmpl_used = "llama_chat_apply_template (built-in template matched from the model's own)";
     }
-    const bool add_special = true;     // BOS if the model asks for one, like llama-server and llama-expert-log
-    const bool parse_special = true;
-    const auto toks = tokenize(vocab, text, add_special, parse_special);
+    const auto toks = tokenize(vocab, text, /*add_special*/ true, /*parse_special*/ true);   // like llama-server
     if (toks.empty()) { llama_model_free(model); throw probe_error("the prompt gave no tokens"); }
     st.n_total = (int) toks.size();
     st.layers.resize(st.n_layer);
     for (auto & L : st.layers) {
         L.experts.assign(st.n_total, {});
         L.weights.assign(st.n_total, {});
+        L.w_rank.assign(st.n_total, -1);
         L.norm.assign(st.n_total, NAN);
     }
 
@@ -675,53 +811,118 @@ static std::string cmd_trace(const args_t & a) {
     cp.n_batch = a.n_batch;
     cp.n_ubatch = a.n_ubatch;
     cp.n_seq_max = 1;
+    cp.swa_full = false;   // llama-server's default
     cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
                        : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
     if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
-    cp.cb_eval = trace_cb;
-    cp.cb_eval_user_data = &st;
+    if (!a.plain) {
+        cp.cb_eval = trace_cb;
+        cp.cb_eval_user_data = &st;
+    }
     cp.no_perf = true;
     llama_context * ctx = llama_init_from_model(model, cp);
     if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
-    const int n_batch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));   // one graph run per chunk
+    const int n_batch = (int) llama_n_batch(ctx);
+    const int n_ubatch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
 
-    llama_batch batch = llama_batch_init(n_batch, 0, 1);
-    const auto t2 = std::chrono::steady_clock::now();
-    for (int i = 0; i < st.n_total; i += n_batch) {
-        const int n = std::min(n_batch, st.n_total - i);
-        batch.n_tokens = n;
-        for (int k = 0; k < n; ++k) {
-            batch.token[k] = toks[i + k];
-            batch.pos[k] = i + k;
-            batch.n_seq_id[k] = 1;
-            batch.seq_id[k][0] = 0;
-            batch.logits[k] = (a.all_outputs || i + k == st.n_total - 1) ? 1 : 0;
-        }
-        st.pos0 = i;
-        st.n_tok = n;
-        for (auto & L : st.layers) { L.w_rank = -1; L.topk_seen = 0; L.out_seen = 0; }
-        if (llama_decode(ctx, batch) != 0) {
-            llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
-            throw probe_error("llama_decode failed");
-        }
+    const bool checkpoints = llama_model_is_recurrent(model) || llama_model_is_hybrid(model) ||
+                             llama_model_n_swa(model) > 0;
+    const std::vector<int> runs = a.split == "server" ? server_split(st.n_total, n_batch, n_ubatch, checkpoints)
+                                                      : server_split(st.n_total, n_ubatch, n_ubatch, false);
+
+    llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+
+    // discovery: decode the first token once while observing nothing, to learn the graph's node names, then forget
+    // it. Each layer's router chain ends at the last of these that the graph has.
+    if (!a.plain && st.obs_router_end) {
+        st.discover = true;
+        batch.n_tokens = 1;
+        batch.token[0] = toks[0];
+        batch.pos[0] = 0;
+        batch.n_seq_id[0] = 1;
+        batch.seq_id[0][0] = 0;
+        batch.logits[0] = 1;
+        const int rc = llama_decode(ctx, batch);
         llama_synchronize(ctx);
-        if (!st.bad.empty()) {
+        st.discover = false;
+        llama_memory_clear(llama_get_memory(ctx), true);
+        if (rc != 0) {
             llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
-            throw probe_error(st.bad);
+            throw probe_error("llama_decode failed (discovery pass)");
         }
+        const std::set<std::string> seen(st.seen_names.begin(), st.seen_names.end());
         for (int il = 0; il < st.n_layer; ++il) {
-            const auto & L = st.layers[il];
-            if (L.topk_seen > 1 || L.out_seen > 1) {
-                llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
-                throw probe_error(fmt("layer %d was seen more than once in one graph run", il));
+            const std::string n = std::to_string(il);
+            const std::string cand[4] = { std::string(W_NAMES[0]) + n, std::string(W_NAMES[1]) + n,
+                                          std::string(W_NAMES[2]) + n + " (reshaped)", std::string(W_NAMES[3]) + n };
+            for (int r = 3; r >= 0; --r) {
+                if (seen.count(cand[r])) { st.router_end[cand[r]] = { il, r }; break; }
             }
         }
+    }
+    // one pass over the prompt, cut into graph runs like llama-server; one llama_decode per graph run, so each layer
+    // is seen at most once per call
+    auto run_all = [&]() {
+        int i = 0;
+        for (int n : runs) {
+            batch.n_tokens = n;
+            st.out_pos.clear();
+            for (int k = 0; k < n; ++k) {
+                batch.token[k] = toks[i + k];
+                batch.pos[k] = i + k;
+                batch.n_seq_id[k] = 1;
+                batch.seq_id[k][0] = 0;
+                const bool out = a.all_outputs || i + k == st.n_total - 1;
+                batch.logits[k] = out ? 1 : 0;
+                if (out) st.out_pos.push_back(i + k);
+            }
+            st.pos0 = i;
+            st.n_tok = n;
+            for (auto & L : st.layers) { L.topk_seen = 0; L.out_seen = 0; }
+            if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed");
+            llama_synchronize(ctx);
+            if (!st.bad.empty()) throw probe_error(st.bad);
+            for (int il = 0; il < st.n_layer; ++il) {
+                const auto & L = st.layers[il];
+                if (L.topk_seen > 1 || L.out_seen > 1) {
+                    throw probe_error(fmt("layer %d was seen more than once in one graph run", il));
+                }
+            }
+            i += n;
+        }
+    };
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const auto t2 = std::chrono::steady_clock::now();
+    std::vector<float> traced;
+    bool checked = false, identical = false;
+    double max_diff = 0.0;
+    try {
+        run_all();
+        // check that looking did not change the numbers: run again with the callback observing nothing (like plain
+        // llama.cpp) and compare every logit of the last token
+        if (!a.plain && !a.no_check) {
+            const float * lt = llama_get_logits_ith(ctx, -1);
+            traced.assign(lt, lt + n_vocab);
+            llama_memory_clear(llama_get_memory(ctx), true);
+            st.passive = true;
+            run_all();
+            st.passive = false;
+            const float * lp = llama_get_logits_ith(ctx, -1);
+            identical = true;
+            for (int v = 0; v < n_vocab; ++v) {
+                if (memcmp(&traced[v], &lp[v], sizeof(float)) != 0) identical = false;
+                max_diff = std::max(max_diff, std::fabs((double) traced[v] - (double) lp[v]));
+            }
+            checked = true;
+        }
+    } catch (...) {
+        llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
+        throw;
     }
     const auto t3 = std::chrono::steady_clock::now();
 
     // next word: softmax over the whole vocabulary, in double, from the last token's logits
-    const float * logits = llama_get_logits_ith(ctx, -1);
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const float * logits = llama_get_logits_ith(ctx, -1);   // the unobserved pass when the check ran
     double mx = -INFINITY;
     for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
     double z = 0.0;
@@ -737,29 +938,34 @@ static std::string cmd_trace(const args_t & a) {
     std::string o = "{\"ok\": true, \"command\": \"trace\", \"probe\": " + probe_json() + ",\n";
     char desc[256] = { 0 };
     llama_model_desc(model, desc, sizeof(desc));
-    int n_expert = 0, n_used = 0;
+    int n_used = 0;
     for (auto & L : st.layers) {
         for (auto & e : L.experts) if (!e.empty()) { n_used = (int) e.size(); break; }
         if (n_used) break;
     }
     const std::string ne = meta(model, arch + ".expert_count");
-    n_expert = ne.empty() ? 0 : atoi(ne.c_str());
+    const int n_expert = ne.empty() ? 0 : atoi(ne.c_str());
     o += " \"model\": {\"path\": " + json_str(a.model) + ", \"arch\": " + json_str(arch) + ", \"desc\": " +
          json_str(desc) + ", \"n_layer\": " + std::to_string(st.n_layer) + ", \"n_embd\": " +
          std::to_string(llama_model_n_embd(model)) + ", \"n_vocab\": " + std::to_string(n_vocab) +
-         ", \"n_expert\": " + std::to_string(n_expert) + ", \"n_expert_used\": " + std::to_string(n_used) + "},\n";
+         ", \"n_expert\": " + std::to_string(n_expert) + ", \"n_expert_used\": " + std::to_string(n_used) +
+         ", \"recurrent_or_hybrid\": " + ((llama_model_is_recurrent(model) || llama_model_is_hybrid(model)) ? "true" : "false") +
+         ", \"n_swa\": " + std::to_string(llama_model_n_swa(model)) + "},\n";
+    std::string rl;
+    for (size_t r = 0; r < runs.size(); ++r) rl += (r ? ", " : "") + std::to_string(runs[r]);
     o += " \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_cpu_moe\": " +
          std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " + std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
-         std::to_string(llama_n_batch(ctx)) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
+         std::to_string(n_batch) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
          ", \"flash_attn\": \"" + a.fa + "\", \"threads\": " + std::to_string(a.threads) +
          ", \"chat\": " + (a.chat ? "true" : "false") + ", \"chat_template\": " + json_str(tmpl_used) +
-         ", \"add_special\": true, \"parse_special\": true, \"outputs\": \"" +
-         (a.all_outputs ? "every token (so the last layer runs every token too)" : "last token only") + "\"},\n";
+         ", \"add_special\": true, \"parse_special\": true, \"split\": \"" + a.split + "\", \"graph_runs\": [" + rl +
+         "], \"outputs\": \"" + (a.all_outputs ? "every token" : "last token only (like llama-server)") +
+         "\", \"callback\": " + (a.plain ? "false" : "true") + "},\n";
     o += " \"system\": {\"backends_from\": " + json_str(g_backend_dir) + ", \"system_info\": " +
          json_str(llama_print_system_info()) + ", \"devices\": " + devices_json() + "},\n";
     o += " \"prompt\": " + json_str(prompt) + ",\n \"text\": " + json_str(text) + ",\n";
     o += " \"tokens\": [";
-    for (int i = 0; i < st.n_total; ++i) o += (i ? ", " : "") + token_json(vocab, toks[i], i);
+    for (int k = 0; k < st.n_total; ++k) o += (k ? ", " : "") + token_json(vocab, toks[k], k);
     o += "],\n";
     o += " \"layer_out_norm_is\": " +
          json_str("L2 norm, sqrt(sum of squares) summed in float64, of one token's row of the layer output "
@@ -768,6 +974,8 @@ static std::string cmd_trace(const args_t & a) {
                                       : " (n_embd values)")) + ",\n";
     o += " \"router_weights_are\": \"the last of ffn_moe_weights, _softmax, _norm, _scaled that the graph has: the "
          "weight each picked expert's output is multiplied by\",\n";
+    o += " \"null_means\": \"not computed by llama.cpp: the last layer only runs the tokens whose output is "
+         "requested (with outputs at the last token only, earlier tokens skip it)\",\n";
     o += " \"layers\": [\n";
     for (int il = 0; il < st.n_layer; ++il) {
         const auto & L = st.layers[il];
@@ -780,16 +988,20 @@ static std::string cmd_trace(const args_t & a) {
         for (auto & e : L.experts) if (!e.empty()) has = true;
         if (has) {
             o += ", \"router\": {\"weights_tensor\": " +
-                 json_str(L.w_rank >= 0 ? std::string(W_NAMES[L.w_rank]) + std::to_string(il) : "") +
+                 json_str(L.final_w_rank >= 0 ? std::string(W_NAMES[L.final_w_rank]) + std::to_string(il) : "") +
                  ", \"ran_on\": " + json_str(L.topk_ran_on) + ", \"experts\": [";
             for (int k = 0; k < st.n_total; ++k) {
-                o += k ? ", [" : "[";
+                if (k) o += ", ";
+                if (L.experts[k].empty()) { o += "null"; continue; }
+                o += "[";
                 for (size_t j = 0; j < L.experts[k].size(); ++j) o += (j ? ", " : "") + std::to_string(L.experts[k][j]);
                 o += "]";
             }
             o += "], \"weights\": [";
             for (int k = 0; k < st.n_total; ++k) {
-                o += k ? ", [" : "[";
+                if (k) o += ", ";
+                if (L.weights[k].empty()) { o += "null"; continue; }
+                o += "[";
                 for (size_t j = 0; j < L.weights[k].size(); ++j) o += (j ? ", " : "") + jnum(L.weights[k][j]);
                 o += "]";
             }
@@ -814,8 +1026,15 @@ static std::string cmd_trace(const args_t & a) {
     o += "]},\n";
     const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     const double run_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
-    o += " \"timing_ms\": {\"load\": " + jnum(load_ms, 6) + ", \"decode_with_callback\": " + jnum(run_ms, 6) +
-         ", \"note\": \"measured; the eval callback splits the graph, so this is slower than plain llama.cpp\"}";
+    o += " \"observation_check\": {\"done\": " + std::string(checked ? "true" : "false") +
+         ", \"logits_identical\": " + (checked ? (identical ? "true" : "false") : "null") +
+         ", \"max_abs_logit_diff\": " + (checked ? jnum(max_diff) : "null") +
+         ", \"what\": \"the prompt was run a second time with the callback observing nothing (as plain llama.cpp); "
+         "every logit of the last token is compared bit for bit with the traced run. next.top comes from that "
+         "second run.\"},\n";
+    o += " \"timing_ms\": {\"load\": " + jnum(load_ms, 6) + ", \"decode\": " + jnum(run_ms, 6) +
+         ", \"note\": \"measured, both passes (traced and check); the eval callback splits the graph at every observed tensor, so this is "
+         "slower than plain llama.cpp\"}";
     if (st.extra_topk) o += ",\n \"ignored_topk_tensors\": " + std::to_string(st.extra_topk);
     o += "\n}\n";
 
