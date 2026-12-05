@@ -225,7 +225,8 @@ def register(app):
         from . import probe
 
         def go(prog):
-            return probe.trace(p, b.get("prompt", ""), home=home, llama_dir=llama_dir(), top=int(b.get("top", 10)))
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            return probe.trace(p, b.get("prompt", ""), home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")))
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
 
