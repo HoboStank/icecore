@@ -1,0 +1,96 @@
+{
+  "about": "Every file the start scripts download, pinned by version and sha256. The sha256 values are GitHub's own release asset digests (gh release view <tag> --json assets). After editing, run: python scripts/sync_pins.py (it copies these values into icecore-windows.bat and icecore-linux.sh; the tests fail if they differ).",
+  "uv": {
+    "version": "0.13.13",
+    "release": "https://github.com/astral-sh/uv/releases/tag/0.13.13",
+    "windows": {
+      "name": "uv-x86_64-pc-windows-msvc.zip",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip",
+      "sha256": "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a",
+      "size": 15732878
+    },
+    "linux": {
+      "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+      "url": "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9",
+      "size": 17316400
+    }
+  },
+  "llama.cpp": {
+    "build": "b13019",
+    "release": "https://github.com/ggml-org/llama.cpp/releases/tag/b13019",
+    "windows": {
+      "cuda": {
+        "name": "llama-b13019-bin-win-cuda-13.5-x64.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-cuda-13.5-x64.zip",
+        "sha256": "18cc9e58f912cc0fe21f2524b5585ffb9666d04904289b5e4c4cc6929c2d1d9e",
+        "size": 234978084
+      },
+      "cudart": {
+        "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/cudart-llama-bin-win-cuda-13.5-x64.zip",
+        "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+        "size": 426314199
+      },
+      "vulkan": {
+        "name": "llama-b13019-bin-win-vulkan-x64.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-vulkan-x64.zip",
+        "sha256": "3acafdd9467e7f0e5bac41274ea1da85245a3e5535c728d406988f75d3f2daef",
+        "size": 38677200
+      },
+      "cpu": {
+        "name": "llama-b13019-bin-win-cpu-x64.zip",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-cpu-x64.zip",
+        "sha256": "f28f04c9b7f127ac0ab0c2cb2cc0fc602fc8bd395a3876192c81bacc98fbc6f4",
+        "size": 25629383
+      }
+    },
+    "linux": {
+      "cuda": {
+        "name": "llama-b13019-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "sha256": "a9056dde4f79168beb8f41c891ea01d4414c4483444dfe95c27690d59e50572c",
+        "size": 233873700
+      },
+      "cudart": {
+        "name": "cudart-llama-b13019-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/cudart-llama-b13019-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "sha256": "93f3ff5bf61a6c7a9e40e607c23625bf308bb7ca99c8c3fdfa4ae5f6f08b376a",
+        "size": 444080273
+      },
+      "vulkan": {
+        "name": "llama-b13019-bin-ubuntu-vulkan-x64.tar.gz",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-ubuntu-vulkan-x64.tar.gz",
+        "sha256": "6608880bec3d7405e69e3e4836568dde659ffc8b9f78b2445c13f3a97a1ce045",
+        "size": 36587626
+      },
+      "cpu": {
+        "name": "llama-b13019-bin-ubuntu-x64.tar.gz",
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-ubuntu-x64.tar.gz",
+        "sha256": "f9f088c9ec75e5a6efbd601edaabba8007d047ceba416d02200c9d02c5812c16",
+        "size": 23809332
+      }
+    }
+  },
+  "icecore": {
+    "about": "The helper and the built pages, one archive for both systems. url and sha256 are filled at release time; until then the scripts say 'not released yet' and need ICECORE_SOURCE (a local checkout).",
+    "version": null,
+    "name": "icecore-app.tar.gz",
+    "url": null,
+    "sha256": null
+  },
+  "icecore-probe": {
+    "about": "Filled at release time. Until then the scripts skip it and the pages that need it say so.",
+    "version": null,
+    "windows": {
+      "name": "icecore-probe-windows-x64.zip",
+      "url": null,
+      "sha256": null
+    },
+    "linux": {
+      "name": "icecore-probe-linux-x64.tar.gz",
+      "url": null,
+      "sha256": null
+    }
+  }
+}

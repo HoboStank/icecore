@@ -1,0 +1,404 @@
+@echo off
+rem icecore start script for Windows. Double-click it.
+rem First run: sets up one folder (%LOCALAPPDATA%\icecore, or ICECORE_HOME) with uv, the icecore helper and the
+rem official llama.cpp build for your card, then starts icecore and opens it in your browser.
+rem Later runs only start it. No admin rights. To uninstall, delete that folder.
+rem It uses only tools Windows already has: curl.exe, tar.exe, certutil, robocopy.
+rem
+rem Options (for testing):  --no-browser               don't open the browser (or set ICECORE_NO_BROWSER=1)
+rem                         --check-file FILE SHA256   only run the sha256 check on FILE (wrong = file deleted)
+rem Environment:  ICECORE_HOME     the folder to use
+rem               ICECORE_SOURCE   a local icecore checkout to copy the helper from (until the release exists)
+rem               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and use that llama.cpp build
+rem               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as
+rem                                     having a wrong sha256, to prove it is refused
+rem               ICECORE_NO_PAUSE=1    don't wait for a key after an error
+setlocal EnableExtensions DisableDelayedExpansion
+title icecore
+
+rem --- pins (written by scripts/sync_pins.py from pins.json; do not edit by hand) ---
+set "PIN_UV_VERSION=0.13.13"
+set "PIN_LLAMA_BUILD=b13019"
+set "PIN_UV_NAME=uv-x86_64-pc-windows-msvc.zip"
+set "PIN_UV_URL=https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip"
+set "PIN_UV_SHA=b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a"
+set "PIN_CUDA_NAME=llama-b13019-bin-win-cuda-13.5-x64.zip"
+set "PIN_CUDA_URL=https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-cuda-13.5-x64.zip"
+set "PIN_CUDA_SHA=18cc9e58f912cc0fe21f2524b5585ffb9666d04904289b5e4c4cc6929c2d1d9e"
+set "PIN_CUDART_NAME=cudart-llama-bin-win-cuda-13.5-x64.zip"
+set "PIN_CUDART_URL=https://github.com/ggml-org/llama.cpp/releases/download/b13019/cudart-llama-bin-win-cuda-13.5-x64.zip"
+set "PIN_CUDART_SHA=c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+set "PIN_VULKAN_NAME=llama-b13019-bin-win-vulkan-x64.zip"
+set "PIN_VULKAN_URL=https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-vulkan-x64.zip"
+set "PIN_VULKAN_SHA=3acafdd9467e7f0e5bac41274ea1da85245a3e5535c728d406988f75d3f2daef"
+set "PIN_CPU_NAME=llama-b13019-bin-win-cpu-x64.zip"
+set "PIN_CPU_URL=https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-cpu-x64.zip"
+set "PIN_CPU_SHA=f28f04c9b7f127ac0ab0c2cb2cc0fc602fc8bd395a3876192c81bacc98fbc6f4"
+set "PIN_APP_NAME=icecore-app.tar.gz"
+set "PIN_APP_URL="
+set "PIN_APP_SHA="
+set "PIN_PROBE_NAME=icecore-probe-windows-x64.zip"
+set "PIN_PROBE_URL="
+set "PIN_PROBE_SHA="
+rem --- end pins ---
+
+if /i "%~1"=="--check-file" goto :mode_check_file
+
+set "NOBROWSER="
+if /i "%~1"=="--no-browser" set "NOBROWSER=--no-browser"
+if "%ICECORE_NO_BROWSER%"=="1" set "NOBROWSER=--no-browser"
+
+rem ---------- the folder ----------
+if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
+set "IC_HOME=%LOCALAPPDATA%\icecore"
+if defined ICECORE_HOME set "IC_HOME=%ICECORE_HOME%"
+if "%IC_HOME:~-1%"=="\" set "IC_HOME=%IC_HOME:~0,-1%"
+for %%I in ("%IC_HOME%") do set "IC_HOME=%%~fI"
+set "UVDIR=%IC_HOME%\uv"
+set "UVEXE=%IC_HOME%\uv\uv.exe"
+set "APP=%IC_HOME%\app"
+set "LLAMA=%IC_HOME%\llama"
+set "PROBE=%IC_HOME%\probe"
+set "LOGS=%IC_HOME%\logs"
+set "DL=%IC_HOME%\downloads"
+set "LOG=%IC_HOME%\logs\start.log"
+set "FAIL_HINT="
+
+if not exist "%LOGS%" mkdir "%LOGS%" 2>nul
+if not exist "%LOGS%" goto :fail_folder
+if not exist "%IC_HOME%\data" mkdir "%IC_HOME%\data"
+>>"%LOG%" echo(
+>>"%LOG%" echo(===== icecore start script, %DATE% %TIME% =====
+call :say "icecore: everything lives in %IC_HOME%"
+call :say "(the full log is %LOG%)"
+
+rem uv keeps its Python and its cache inside the icecore folder, and never touches the rest of the PC
+set "UV_PYTHON_INSTALL_DIR=%IC_HOME%\python"
+set "UV_CACHE_DIR=%IC_HOME%\cache"
+set "UV_MANAGED_PYTHON=1"
+set "UV_NO_CONFIG=1"
+set "UV_PYTHON_INSTALL_BIN=0"
+set "UV_PYTHON_INSTALL_REGISTRY=0"
+set "UV_NO_PROGRESS=1"
+
+set "CURL=%SystemRoot%\System32\curl.exe"
+if not exist "%CURL%" set "CURL=curl.exe"
+set "TAR=%SystemRoot%\System32\tar.exe"
+if not exist "%TAR%" set "TAR=tar.exe"
+"%CURL%" --version >nul 2>&1
+if errorlevel 1 (
+  set "FAIL_HINT=Windows' own curl.exe was not found. It comes with Windows 10 (1803) and later; update Windows and try again."
+  goto :failed
+)
+
+rem ---------- step 1: uv ----------
+call :say ""
+call :say "Step 1 of 4: uv, which runs the icecore helper with its own Python"
+if exist "%UVEXE%" (
+  call :say "  uv is already set up."
+  goto :uv_python
+)
+call :fetch UV "%UVDIR%"
+if errorlevel 1 goto :failed
+if not exist "%UVEXE%" (
+  set "FAIL_HINT=uv.exe was not in the uv download."
+  goto :failed
+)
+:uv_python
+"%UVEXE%" python find 3.12 >nul 2>&1
+if not errorlevel 1 (
+  call :say "  Python 3.12 for icecore is already set up."
+  goto :step2
+)
+call :say "  uv is fetching its own Python 3.12 into the icecore folder ..."
+"%UVEXE%" python install 3.12 --no-bin --no-registry >>"%LOG%" 2>&1
+if errorlevel 1 (
+  set "FAIL_HINT=uv could not fetch Python 3.12. Check the internet connection and try again."
+  goto :failed
+)
+call :say "  Python 3.12 is ready."
+
+rem ---------- step 2: the icecore helper and pages ----------
+:step2
+call :say ""
+call :say "Step 2 of 4: the icecore helper and pages"
+if defined ICECORE_SOURCE goto :app_from_source
+if exist "%APP%\helper\icecore\__main__.py" (
+  call :say "  The helper is already set up."
+  goto :step3
+)
+if not defined PIN_APP_URL (
+  call :say "  The icecore helper is not released yet, so there is nothing to download."
+  set "FAIL_HINT=Until the release exists, set ICECORE_SOURCE to a local copy of the icecore-dev repository and run this again."
+  goto :failed
+)
+call :fetch APP "%APP%"
+if errorlevel 1 goto :failed
+goto :step3
+
+:app_from_source
+set "SRC=%ICECORE_SOURCE%"
+if "%SRC:~-1%"=="\" set "SRC=%SRC:~0,-1%"
+for %%I in ("%SRC%") do set "SRC=%%~fI"
+if not exist "%SRC%\helper\icecore\__main__.py" (
+  set "FAIL_HINT=ICECORE_SOURCE does not point to an icecore checkout (no helper\icecore\__main__.py in it)."
+  goto :failed
+)
+call :say "  Copying the helper from the local checkout %SRC%"
+if exist "%SRC%\web\dist\index.html" goto :app_copy
+if not exist "%SRC%\tools\build.py" (
+  call :say "  Note: the pages are not built yet and tools\build.py is missing; the helper will say so."
+  goto :app_copy
+)
+call :say "  Building the pages first (tools\build.py) ..."
+pushd "%SRC%"
+"%UVEXE%" run --no-project --python 3.12 python tools\build.py >>"%LOG%" 2>&1
+set "BUILD_RC=%ERRORLEVEL%"
+popd
+if not "%BUILD_RC%"=="0" call :say "  Note: building the pages failed (see the log); the helper will say the pages are missing."
+:app_copy
+robocopy "%SRC%\helper" "%APP%\helper" /MIR /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP >>"%LOG%" 2>&1
+if errorlevel 8 (
+  set "FAIL_HINT=Copying the helper failed."
+  goto :failed
+)
+if exist "%SRC%\web\dist" robocopy "%SRC%\web\dist" "%APP%\web\dist" /MIR /NFL /NDL /NJH /NJS /NP >>"%LOG%" 2>&1
+if errorlevel 8 (
+  set "FAIL_HINT=Copying the pages failed."
+  goto :failed
+)
+copy /y "%SRC%\pyproject.toml" "%APP%\pyproject.toml" >nul
+if exist "%SRC%\pins.json" copy /y "%SRC%\pins.json" "%APP%\pins.json" >nul
+call :say "  The helper is in place."
+
+rem ---------- step 3: llama.cpp ----------
+:step3
+call :say ""
+call :say "Step 3 of 4: llama.cpp build %PIN_LLAMA_BUILD% (the official build that runs the models)"
+if exist "%LLAMA%\icecore-build.txt" if exist "%LLAMA%\llama-server.exe" (
+  call :say "  llama.cpp is already set up."
+  goto :probe
+)
+if exist "%LLAMA%" rmdir /s /q "%LLAMA%"
+if /i "%ICECORE_BACKEND%"=="cuda" goto :llama_cuda
+if /i "%ICECORE_BACKEND%"=="vulkan" goto :llama_vulkan
+if /i "%ICECORE_BACKEND%"=="cpu" goto :llama_cpu
+nvidia-smi -L >nul 2>&1
+if errorlevel 1 (
+  call :say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
+  goto :llama_vulkan
+)
+call :say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
+
+:llama_cuda
+call :fetch CUDA "%LLAMA%"
+if errorlevel 1 goto :failed
+call :fetch CUDART "%LLAMA%"
+if errorlevel 1 goto :failed
+call :devices CUDA
+if not errorlevel 1 (
+  set "BACKEND=cuda"
+  goto :llama_done
+)
+call :say "  The CUDA build found no card (the NVIDIA driver may be too old for it), so trying the Vulkan build."
+rmdir /s /q "%LLAMA%"
+
+:llama_vulkan
+call :fetch VULKAN "%LLAMA%"
+if errorlevel 1 goto :failed
+call :devices Vulkan
+if not errorlevel 1 (
+  set "BACKEND=vulkan"
+  goto :llama_done
+)
+call :say "  The Vulkan build found no card, so using the CPU build."
+rmdir /s /q "%LLAMA%"
+
+:llama_cpu
+call :fetch CPU "%LLAMA%"
+if errorlevel 1 goto :failed
+set "BACKEND=cpu"
+
+:llama_done
+if not exist "%LLAMA%\llama-server.exe" (
+  set "FAIL_HINT=llama-server.exe was not in the llama.cpp download."
+  goto :failed
+)
+>"%LLAMA%\icecore-build.txt" echo %PIN_LLAMA_BUILD% %BACKEND%
+call :say "  llama.cpp %PIN_LLAMA_BUILD% (%BACKEND%) is ready."
+
+:probe
+if exist "%PROBE%\icecore-probe.exe" goto :step4
+if not defined PIN_PROBE_URL (
+  call :say "  icecore-probe is not released yet; the pages that need it will say so."
+  goto :step4
+)
+call :fetch PROBE "%PROBE%"
+if errorlevel 1 goto :failed
+
+rem ---------- step 4: start ----------
+:step4
+if exist "%DL%" rmdir /s /q "%DL%" 2>nul
+call :say ""
+call :say "Step 4 of 4: starting icecore (it serves on 127.0.0.1 only: nothing on the network can reach it)"
+if defined NOBROWSER (
+  call :say "  It prints its address below. Open that address in your browser."
+) else (
+  call :say "  It prints its address below and opens it in your browser."
+)
+call :say "  To stop icecore, close this window."
+cd /d "%IC_HOME%"
+set "PYTHONPATH=%APP%\helper"
+set "ICECORE_HOME=%IC_HOME%"
+set "UV_OFFLINE=1"
+>>"%LOG%" echo(%TIME% helper: uv run --no-project --python 3.12 python -m icecore --home "%IC_HOME%" %NOBROWSER%
+"%UVEXE%" run --no-project --python 3.12 python -m icecore --home "%IC_HOME%" %NOBROWSER%
+set "RC=%ERRORLEVEL%"
+>>"%LOG%" echo(%TIME% helper stopped, exit code %RC%
+if "%RC%"=="0" exit /b 0
+set "FAIL_HINT=The helper stopped with an error (exit code %RC%); its message is above."
+goto :failed
+
+rem ============================================================================================
+rem :fetch KEY DEST   download PIN_<KEY>_URL, check PIN_<KEY>_SHA, unpack it into DEST
+:fetch
+setlocal
+call set "F_NAME=%%PIN_%~1_NAME%%"
+call set "F_URL=%%PIN_%~1_URL%%"
+call set "F_SHA=%%PIN_%~1_SHA%%"
+set "F_DEST=%~2"
+set "F_FILE=%DL%\%F_NAME%"
+set "F_X=%DL%\x-%~1"
+if /i "%ICECORE_TEST_BAD_SHA%"=="%~1" set "F_SHA=0000000000000000000000000000000000000000000000000000000000000000"
+if /i "%ICECORE_TEST_BAD_SHA%"=="%F_NAME%" set "F_SHA=0000000000000000000000000000000000000000000000000000000000000000"
+if /i "%F_SHA%"=="0000000000000000000000000000000000000000000000000000000000000000" call :say "  TEST: expecting a wrong sha256 for %F_NAME% on purpose (ICECORE_TEST_BAD_SHA)."
+if not exist "%DL%" mkdir "%DL%"
+if exist "%F_FILE%" (
+  call :sha_of "%F_FILE%"
+  call :same_sha "%F_SHA%"
+  if not errorlevel 1 (
+    call :say "  %F_NAME% was already downloaded."
+    goto :fetch_unpack
+  )
+)
+call :say "  Downloading %F_NAME% ..."
+>>"%LOG%" echo(%TIME% from %F_URL%
+"%CURL%" -fL --retry 3 --retry-delay 3 --connect-timeout 30 --progress-bar -o "%F_FILE%" "%F_URL%"
+if errorlevel 1 (
+  >>"%LOG%" echo(%TIME% curl failed with exit code %ERRORLEVEL%
+  if exist "%F_FILE%" del /f /q "%F_FILE%"
+  endlocal & set "FAIL_HINT=Downloading %F_NAME% failed. Check the internet connection (and any proxy or firewall) and run this again."
+  exit /b 1
+)
+call :check_sha "%F_FILE%" "%F_SHA%" "%F_NAME%"
+if errorlevel 1 (
+  endlocal & set "FAIL_HINT=A download did not match its published sha256 and was refused. Run this again; if it happens again, the download was changed somewhere on the way: do not use it, and report it."
+  exit /b 1
+)
+:fetch_unpack
+call :say "  Unpacking %F_NAME% ..."
+if exist "%F_X%" rmdir /s /q "%F_X%"
+mkdir "%F_X%"
+"%TAR%" -xf "%F_FILE%" -C "%F_X%" >>"%LOG%" 2>&1
+if errorlevel 1 (
+  endlocal & set "FAIL_HINT=Unpacking a download failed (is the disk full?)."
+  exit /b 1
+)
+rem an archive with one top folder: take what is inside it
+set "F_SRC=%F_X%"
+set "F_N=0"
+set "F_ONE="
+for /f "delims=" %%e in ('dir /b "%F_X%" 2^>nul') do (
+  set /a F_N+=1
+  set "F_ONE=%%e"
+)
+if "%F_N%"=="1" if exist "%F_X%\%F_ONE%\*" set "F_SRC=%F_X%\%F_ONE%"
+robocopy "%F_SRC%" "%F_DEST%" /E /MOVE /NFL /NDL /NJH /NJS /NP >>"%LOG%" 2>&1
+if errorlevel 8 (
+  endlocal & set "FAIL_HINT=Moving the unpacked files into place failed (is the disk full?)."
+  exit /b 1
+)
+if exist "%F_X%" rmdir /s /q "%F_X%"
+del /f /q "%F_FILE%"
+endlocal
+exit /b 0
+
+rem :check_sha FILE EXPECTED NAME   errorlevel 0 = matches; 1 = refused (the file is deleted)
+:check_sha
+call :sha_of "%~1"
+call :same_sha "%~2"
+if not errorlevel 1 (
+  call :say "  sha256 OK: %~3 matches the published %~2"
+  exit /b 0
+)
+call :say "  REFUSED: %~3 does not match its published sha256."
+call :say "    expected %~2"
+call :say "    got      %SHA_GOT%"
+del /f /q "%~1" 2>nul
+if exist "%~1" (
+  call :say "  It could not be deleted: delete %~1 yourself and do not use it."
+) else (
+  call :say "  The file was deleted and nothing from it was used."
+)
+exit /b 1
+
+rem :sha_of FILE   sets SHA_GOT (lower case hex, or "none")
+:sha_of
+set "SHA_GOT="
+for /f "skip=1 delims=" %%h in ('certutil -hashfile "%~1" SHA256 2^>nul') do if not defined SHA_GOT set "SHA_GOT=%%h"
+if not defined SHA_GOT set "SHA_GOT=none"
+set "SHA_GOT=%SHA_GOT: =%"
+exit /b 0
+
+rem :same_sha EXPECTED   errorlevel 0 when SHA_GOT equals EXPECTED (64 hex digits)
+:same_sha
+if "%~1"=="" exit /b 1
+if /i "%SHA_GOT%"=="%~1" exit /b 0
+exit /b 1
+
+rem :devices KIND   errorlevel 0 when llama-server --list-devices shows a KIND0 device
+:devices
+"%LLAMA%\llama-server.exe" --list-devices >"%LOGS%\devices.txt" 2>&1
+type "%LOGS%\devices.txt" >>"%LOG%"
+findstr /r /c:"%~1[0-9]" "%LOGS%\devices.txt" >nul 2>&1
+exit /b %ERRORLEVEL%
+
+rem :say TEXT   print a line and add it to the log
+:say
+set "SAY_MSG=%~1"
+setlocal EnableDelayedExpansion
+echo(!SAY_MSG!
+>>"!LOG!" echo(!TIME! !SAY_MSG!
+endlocal
+exit /b 0
+
+rem ============================================================================================
+:mode_check_file
+set "LOG=NUL"
+if "%~2"=="" goto :check_file_usage
+if "%~3"=="" goto :check_file_usage
+if not exist "%~2" (
+  echo No such file: %~2
+  exit /b 2
+)
+call :check_sha "%~f2" "%~3" "%~nx2"
+exit /b %ERRORLEVEL%
+:check_file_usage
+echo Usage: icecore-windows.bat --check-file FILE SHA256
+exit /b 2
+
+:fail_folder
+echo.
+echo icecore could not create its folder: %IC_HOME%
+echo What to try: set ICECORE_HOME to a folder you can write to, for example on another drive, and run this again.
+if not "%ICECORE_NO_PAUSE%"=="1" pause
+exit /b 1
+
+:failed
+call :say ""
+call :say "icecore could not finish."
+if defined FAIL_HINT call :say "What to try: %FAIL_HINT%"
+call :say "The full log is %LOG%"
+call :say "Nothing was changed outside %IC_HOME%. Running this script again carries on where it stopped."
+if not "%ICECORE_NO_PAUSE%"=="1" pause
+exit /b 1
