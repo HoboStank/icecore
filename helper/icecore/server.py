@@ -88,12 +88,19 @@ def make_handler(app):
 
 def serve(home, port=8710):
     app = App(home)
-    try:
-        from . import api  # the full API (added as the milestones land)
+    import importlib.util
+    if importlib.util.find_spec(__package__ + ".api"):  # the full API (added as the milestones land)
+        from . import api
         api.register(app)
-    except ImportError:
-        pass
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
+    httpd, last = None, None
+    for p in range(port, port + 11):  # the next free port if this one is taken
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", p), make_handler(app))
+            break
+        except OSError as e:
+            last = e
+    if httpd is None:
+        raise SystemExit(f"no free port between {port} and {port + 10}: {last}")
     httpd.daemon_threads = True
     httpd.app = app
     return httpd
