@@ -1,0 +1,968 @@
+// icecore-probe: real numbers from a GGUF model through llama.cpp's own library (pinned build, see README.md).
+//
+//   icecore-probe tokenize -m MODEL (-p TEXT | --file FILE) [--no-bos] [--no-parse-special] [--no-escape]
+//   icecore-probe trace    -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c N] [-b N] [-ub N] [-fa on|off|auto]
+//   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
+//   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
+//                   --threads N, -v (llama.cpp log on stderr)
+//
+// Every answer is one JSON object. On an error the JSON is {"ok": false, "error": "<plain message>"} and the exit
+// code is not 0. Nothing here invents a number: ids, picks, norms and logits are read from llama.cpp's own tensors.
+
+#include "ggml.h"
+#include "ggml-backend.h"
+#include "gguf.h"
+#include "llama.h"
+
+#include <algorithm>
+#include <chrono>
+#include <clocale>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#ifndef ICECORE_LLAMA_BUILD
+#define ICECORE_LLAMA_BUILD "unknown"
+#endif
+#define ICECORE_PROBE_VERSION "1.0.0"
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#elif defined(_MSC_VER)
+#pragma warning(disable: 4996)
+#endif
+
+// ------------------------------------------------------------------ errors and JSON writing
+
+struct probe_error : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+static std::string fmt(const char * f, ...) {
+    va_list ap;
+    va_start(ap, f);
+    char buf[1024];
+    vsnprintf(buf, sizeof(buf), f, ap);
+    va_end(ap);
+    return buf;
+}
+
+// JSON string with valid UTF-8 kept as is; invalid bytes become U+FFFD (the caller can add the hex separately)
+// length of the valid UTF-8 sequence starting at s[i], or 0 if the bytes there are not valid UTF-8
+static int utf8_seq(const std::string & s, size_t i) {
+    const unsigned char c = (unsigned char) s[i];
+    const int n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 0;
+    if (n == 0 || i + n > s.size()) return 0;
+    for (int k = 1; k < n; ++k) {
+        if ((((unsigned char) s[i + k]) >> 6) != 0x2) return 0;
+    }
+    return n;
+}
+
+static bool utf8_valid(const std::string & s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        const int n = utf8_seq(s, i);
+        if (n == 0) return false;
+        i += n;
+    }
+    return true;
+}
+
+static std::string json_str(const std::string & s) {
+    std::string o = "\"";
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = (unsigned char) s[i];
+        const int len = utf8_seq(s, i);
+        if (len == 0) { o += "\\ufffd"; i += 1; continue; }
+        const int n = len - 1;
+        if (n > 0) { o.append(s, i, n + 1); i += n + 1; continue; }
+        switch (c) {
+            case '"':  o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            case '\b': o += "\\b"; break;
+            case '\f': o += "\\f"; break;
+            default:
+                if (c < 0x20 || c == 0x7f) { o += fmt("\\u%04x", c); } else { o += (char) c; }
+        }
+        i += 1;
+    }
+    return o + "\"";
+}
+
+static std::string hex(const std::string & s) {
+    std::string o;
+    for (unsigned char c : s) o += fmt("%02x", c);
+    return o;
+}
+
+// float32 values: %.9g round-trips any float exactly; non-finite values are not JSON numbers
+static std::string jnum(double v, int digits = 9) {
+    if (std::isnan(v)) return "null";
+    if (std::isinf(v)) return v > 0 ? "1e999" : "-1e999";
+    return fmt("%.*g", digits, v);
+}
+
+// ------------------------------------------------------------------ arguments
+
+struct args_t {
+    std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto";
+    int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0;
+    bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
+    bool all_outputs = true;
+};
+
+static std::vector<std::string> utf8_argv(int argc, char ** argv) {
+    std::vector<std::string> out;
+#ifdef _WIN32
+    (void) argc; (void) argv;
+    int n = 0;
+    LPWSTR * w = CommandLineToArgvW(GetCommandLineW(), &n);
+    for (int i = 0; i < n; ++i) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string s(len > 0 ? len - 1 : 0, '\0');
+        if (len > 1) WideCharToMultiByte(CP_UTF8, 0, w[i], -1, &s[0], len, nullptr, nullptr);
+        out.push_back(s);
+    }
+    LocalFree(w);
+#else
+    for (int i = 0; i < argc; ++i) out.push_back(argv[i]);
+#endif
+    return out;
+}
+
+static int to_int(const std::string & opt, const std::string & v) {
+    char * end = nullptr;
+    long x = strtol(v.c_str(), &end, 10);
+    if (v.empty() || *end) throw probe_error("option " + opt + " needs a whole number, got '" + v + "'");
+    return (int) x;
+}
+
+static args_t parse_args(const std::vector<std::string> & a) {
+    args_t r;
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace or weights (see probe/README.md)");
+    r.cmd = a[1];
+    for (size_t i = 2; i < a.size(); ++i) {
+        const std::string & o = a[i];
+        auto val = [&]() -> std::string {
+            if (i + 1 >= a.size()) throw probe_error("option " + o + " needs a value");
+            return a[++i];
+        };
+        if (o == "-m" || o == "--model") r.model = val();
+        else if (o == "-p" || o == "--prompt") r.prompt = val();
+        else if (o == "--file" || o == "-f") r.file = val();
+        else if (o == "--out" || o == "-o") r.out = val();
+        else if (o == "-t" || o == "--tensor") r.tensor = val();
+        else if (o == "--rows") r.rows = val();
+        else if (o == "--llama-dir") r.llama_dir = val();
+        else if (o == "-ngl" || o == "--n-gpu-layers") r.ngl = to_int(o, val());
+        else if (o == "--top") r.top = to_int(o, val());
+        else if (o == "-c" || o == "--ctx-size") r.n_ctx = to_int(o, val());
+        else if (o == "-b" || o == "--batch-size") r.n_batch = to_int(o, val());
+        else if (o == "-ub" || o == "--ubatch-size") r.n_ubatch = to_int(o, val());
+        else if (o == "--threads") r.threads = to_int(o, val());
+        else if (o == "--n-cpu-moe") r.n_cpu_moe = to_int(o, val());
+        else if (o == "-fa" || o == "--flash-attn") r.fa = val();
+        else if (o == "--chat") r.chat = true;
+        else if (o == "--no-bos") r.no_bos = true;
+        else if (o == "--no-parse-special") r.no_parse_special = true;
+        else if (o == "--no-escape") r.no_escape = true;
+        else if (o == "--last-output-only") r.all_outputs = false;
+        else if (o == "-v" || o == "--verbose") r.verbose = true;
+        else throw probe_error("unknown option '" + o + "'");
+    }
+    if (r.fa != "on" && r.fa != "off" && r.fa != "auto") throw probe_error("-fa takes on, off or auto");
+    if (r.top < 1) throw probe_error("--top must be at least 1");
+    return r;
+}
+
+// the same escapes llama-tokenize applies to -p and -f by default (common/common.cpp string_process_escapes)
+static void process_escapes(std::string & input) {
+    size_t n = input.length(), o = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (input[i] == '\\' && i + 1 < n) {
+            switch (input[++i]) {
+                case 'n':  input[o++] = '\n'; break;
+                case 'r':  input[o++] = '\r'; break;
+                case 't':  input[o++] = '\t'; break;
+                case '\'': input[o++] = '\''; break;
+                case '"':  input[o++] = '"'; break;
+                case '\\': input[o++] = '\\'; break;
+                case 'x':
+                    if (i + 2 < n) {
+                        const char x[3] = { input[i + 1], input[i + 2], 0 };
+                        char * e = nullptr;
+                        const long v = strtol(x, &e, 16);
+                        if (e == x + 2) { i += 2; input[o++] = char(v); break; }
+                    }
+                    // fall through
+                default: input[o++] = '\\'; input[o++] = input[i]; break;
+            }
+        } else {
+            input[o++] = input[i];
+        }
+    }
+    input.resize(o);
+}
+
+// ------------------------------------------------------------------ llama.cpp setup
+
+static bool g_verbose = false;
+static std::string g_last_error_log;
+
+static void log_cb(ggml_log_level level, const char * text, void *) {
+    if (level == GGML_LOG_LEVEL_ERROR) g_last_error_log += text;
+    if (g_verbose || level == GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
+}
+
+static std::string g_backend_dir;
+
+// folder of the loaded llama library (llama.dll / libllama.so), "" if it cannot be told
+static std::string llama_lib_dir() {
+    std::string p;
+#ifdef _WIN32
+    HMODULE h = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR) (void *) &llama_backend_init, &h)) {
+        wchar_t w[4096];
+        const DWORD n = GetModuleFileNameW(h, w, 4096);
+        if (n > 0 && n < 4096) {
+            int len = WideCharToMultiByte(CP_UTF8, 0, w, (int) n, nullptr, 0, nullptr, nullptr);
+            p.assign((size_t) len, char(0));
+            WideCharToMultiByte(CP_UTF8, 0, w, (int) n, &p[0], len, nullptr, nullptr);
+        }
+    }
+#else
+    Dl_info info;
+    void * sym = dlsym(RTLD_DEFAULT, "llama_backend_init");   // the library's own address, not a PLT stub
+    if (sym && dladdr(sym, &info) && info.dli_fname) p = info.dli_fname;
+#endif
+    const size_t cut = p.find_last_of("/\\");
+    return cut == std::string::npos ? std::string() : p.substr(0, cut);
+}
+
+static void load_backends(const args_t & a) {
+    llama_log_set(log_cb, nullptr);
+    std::string dir = a.llama_dir;
+    if (dir.empty()) {
+        const char * e = getenv("ICECORE_LLAMA_DIR");
+        if (e && *e) dir = e;
+    }
+    if (dir.empty()) dir = llama_lib_dir();   // the backends ship next to llama's own library
+    if (!dir.empty()) {
+        ggml_backend_load_all_from_path(dir.c_str());
+        g_backend_dir = dir;
+    }
+    if (ggml_backend_dev_count() == 0) {
+        ggml_backend_load_all();   // next to the executable, then the current folder
+        g_backend_dir = "(next to the probe)";
+    }
+    llama_backend_init();
+    if (ggml_backend_dev_count() == 0) {
+        throw probe_error("no ggml backend found; put the probe next to llama.cpp's libraries or pass --llama-dir");
+    }
+}
+
+static const char * dev_type_name(enum ggml_backend_dev_type t) {
+    switch (t) {
+        case GGML_BACKEND_DEVICE_TYPE_CPU:   return "cpu";
+        case GGML_BACKEND_DEVICE_TYPE_GPU:   return "gpu";
+        case GGML_BACKEND_DEVICE_TYPE_IGPU:  return "igpu";
+        case GGML_BACKEND_DEVICE_TYPE_ACCEL: return "accel";
+        default:                             return "other";
+    }
+}
+
+static std::string devices_json() {
+    std::string o = "[";
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        if (i) o += ", ";
+        o += "{\"name\": " + json_str(ggml_backend_dev_name(d)) + ", \"description\": " +
+             json_str(ggml_backend_dev_description(d)) + ", \"type\": \"" + dev_type_name(ggml_backend_dev_type(d)) +
+             "\", \"memory_free_bytes\": " + std::to_string(fr) + ", \"memory_total_bytes\": " + std::to_string(tot) +
+             "}";
+    }
+    return o + "]";
+}
+
+static std::string probe_json() {
+    return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
+           "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD + "\"}";
+}
+
+static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
+    std::string p(16, '\0');
+    int n = llama_token_to_piece(vocab, id, &p[0], (int32_t) p.size(), 0, special);
+    if (n < 0) {
+        p.resize(-n);
+        n = llama_token_to_piece(vocab, id, &p[0], (int32_t) p.size(), 0, special);
+    }
+    p.resize(n < 0 ? 0 : n);
+    return p;
+}
+
+static std::string token_json(const llama_vocab * vocab, llama_token id, int index = -1) {
+    const std::string p = piece_of(vocab, id);
+    std::string o = "{";
+    if (index >= 0) o += "\"i\": " + std::to_string(index) + ", ";
+    o += "\"id\": " + std::to_string(id) + ", \"piece\": " + json_str(p);
+    if (!utf8_valid(p)) o += ", \"piece_hex\": \"" + hex(p) + "\"";
+    return o + "}";
+}
+
+static std::vector<llama_token> tokenize(const llama_vocab * vocab, const std::string & text, bool add_special,
+                                         bool parse_special) {
+    std::vector<llama_token> t(text.size() + 4);
+    int n = llama_tokenize(vocab, text.data(), (int32_t) text.size(), t.data(), (int32_t) t.size(), add_special,
+                           parse_special);
+    if (n < 0) {
+        t.resize(-n);
+        n = llama_tokenize(vocab, text.data(), (int32_t) text.size(), t.data(), (int32_t) t.size(), add_special,
+                           parse_special);
+    }
+    if (n < 0) throw probe_error("the tokenizer failed on this text");
+    t.resize(n);
+    return t;
+}
+
+static std::string read_file(const std::string & path) {
+#ifdef _WIN32
+    int wl = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring w(wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &w[0], wl);
+    FILE * f = _wfopen(w.c_str(), L"rb");
+#else
+    FILE * f = fopen(path.c_str(), "rb");
+#endif
+    if (!f) throw probe_error("cannot open " + path);
+    std::string s;
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+    fclose(f);
+    return s;
+}
+
+static llama_model * load_model(const args_t & a, bool vocab_only, int ngl,
+                                std::vector<llama_model_tensor_buft_override> * overrides = nullptr) {
+    if (a.model.empty()) throw probe_error("no model given (-m MODEL)");
+    llama_model_params mp = llama_model_default_params();
+    mp.vocab_only = vocab_only;
+    mp.n_gpu_layers = ngl;
+    if (overrides && !overrides->empty()) mp.tensor_buft_overrides = overrides->data();
+    g_last_error_log.clear();
+    llama_model * m = llama_model_load_from_file(a.model.c_str(), mp);
+    if (!m) {
+        std::string why = g_last_error_log;
+        while (!why.empty() && (why.back() == '\n' || why.back() == '\r')) why.pop_back();
+        throw probe_error("llama.cpp could not load the model " + a.model + (why.empty() ? "" : ": " + why));
+    }
+    return m;
+}
+
+static std::string meta(const llama_model * m, const std::string & key) {
+    char buf[512] = { 0 };
+    if (llama_model_meta_val_str(m, key.c_str(), buf, sizeof(buf)) < 0) return "";
+    return buf;
+}
+
+// ------------------------------------------------------------------ tokenize
+
+static std::string cmd_tokenize(const args_t & a) {
+    load_backends(a);
+    llama_model * model = load_model(a, true, 0);
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const bool add_bos = llama_vocab_get_add_bos(vocab) && !a.no_bos;   // llama-tokenize's default
+    const bool parse_special = !a.no_parse_special;                     // llama-tokenize's default: parse them
+    std::vector<std::string> texts;
+    bool from_file = false;
+    if (!a.file.empty()) {
+        from_file = true;
+        std::string all = read_file(a.file);
+        std::stringstream ss(all);
+        std::string line;
+        while (std::getline(ss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            texts.push_back(line);
+        }
+    } else if (!a.prompt.empty()) {
+        texts.push_back(a.prompt);
+    } else {
+        llama_model_free(model);
+        throw probe_error("tokenize needs -p TEXT or --file FILE");
+    }
+    std::string items;
+    for (size_t k = 0; k < texts.size(); ++k) {
+        std::string text = texts[k];
+        if (!a.no_escape) process_escapes(text);
+        const auto ids = tokenize(vocab, text, add_bos, parse_special);
+        std::string idl, tl;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            idl += (i ? ", " : "") + std::to_string(ids[i]);
+            tl += (i ? ", " : "") + token_json(vocab, ids[i]);
+        }
+        items += std::string(k ? ",\n  " : "") + "{\"text\": " + json_str(text) + ", \"n_tokens\": " +
+                 std::to_string(ids.size()) + ", \"ids\": [" + idl + "], \"tokens\": [" + tl + "]}";
+    }
+    std::string o = "{\"ok\": true, \"command\": \"tokenize\", \"probe\": " + probe_json() + ",\n \"model\": " +
+                    json_str(a.model) + ", \"arch\": " + json_str(meta(model, "general.architecture")) +
+                    ", \"n_vocab\": " + std::to_string(llama_vocab_n_tokens(vocab)) + ",\n" +
+                    " \"settings\": {\"add_bos\": " + (add_bos ? "true" : "false") +
+                    ", \"add_bos_why\": \"the model's own add_bos flag" + (a.no_bos ? ", turned off by --no-bos" : "") +
+                    "\", \"parse_special\": " + (parse_special ? "true" : "false") +
+                    ", \"escapes\": " + (a.no_escape ? "false" : "true") +
+                    ", \"same_as\": \"llama-tokenize defaults (add BOS if the model asks, parse special tokens, "
+                    "process \\\\n-style escapes)\", \"input\": \"" + (from_file ? "file, one text per line" : "-p") +
+                    "\"},\n \"texts\": [\n  " + items + "]}\n";
+    llama_model_free(model);
+    return o;
+}
+
+// ------------------------------------------------------------------ trace
+
+static const char * W_NAMES[4] = { "ffn_moe_weights-", "ffn_moe_weights_softmax-", "ffn_moe_weights_norm-",
+                                   "ffn_moe_weights_scaled-" };   // graph order; the last one present is final
+
+static int name_layer(const char * name, const char * prefix) {
+    const size_t n = strlen(prefix);
+    if (strncmp(name, prefix, n) != 0) return -1;
+    const char * p = name + n;
+    if (!*p) return -1;
+    for (const char * q = p; *q; ++q) if (*q < '0' || *q > '9') return -1;   // views like "x-3 (reshaped)"
+    return atoi(p);
+}
+
+struct layer_rec {
+    std::vector<std::vector<int32_t>> experts;   // [token][k]
+    std::vector<std::vector<float>>   weights;   // [token][k]
+    int  w_rank = -1;
+    std::vector<double> norm;                    // [token]
+    std::string out_name, ran_on, topk_ran_on;
+    int64_t out_values = 0;
+    int topk_seen = 0, out_seen = 0;
+};
+
+struct trace_state {
+    int n_layer = 0;
+    int pos0 = 0, n_tok = 0;     // current decode chunk
+    int n_total = 0;
+    std::vector<layer_rec> layers;
+    std::string out_prefix = "l_out-";
+    std::vector<uint8_t> raw;
+    std::string bad;
+    int extra_topk = 0;
+};
+
+static float read_f(const uint8_t * p, ggml_type t) {
+    if (t == GGML_TYPE_F32) { float v; memcpy(&v, p, 4); return v; }
+    if (t == GGML_TYPE_F16) { ggml_fp16_t h; memcpy(&h, p, 2); return ggml_fp16_to_fp32(h); }
+    if (t == GGML_TYPE_BF16) { ggml_bf16_t h; memcpy(&h, p, 2); return ggml_bf16_to_fp32(h); }
+    return NAN;
+}
+
+static std::string where(const ggml_tensor * t) {
+    if (t->buffer) return ggml_backend_buft_name(ggml_backend_buffer_get_type(t->buffer));
+    return "unknown";
+}
+
+// the token axis of an activation is its last axis with size > 1 that equals the chunk's token count
+static int token_axis(const ggml_tensor * t, int n_tok) {
+    for (int d = GGML_MAX_DIMS - 1; d >= 1; --d) {
+        if (t->ne[d] == n_tok) {
+            bool rest_one = true;
+            for (int e = d + 1; e < GGML_MAX_DIMS; ++e) if (t->ne[e] != 1) rest_one = false;
+            if (rest_one) return d;
+        }
+    }
+    return n_tok == 1 ? GGML_MAX_DIMS : -1;   // one token: every axis belongs to it
+}
+
+static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
+    auto * s = (trace_state *) ud;
+    const char * name = t->name;
+    const int il_topk = name_layer(name, "ffn_moe_topk-");
+    int il_w = -1, rank = -1;
+    for (int r = 0; r < 4 && il_w < 0; ++r) { il_w = name_layer(name, W_NAMES[r]); rank = r; }
+    const int il_out = name_layer(name, s->out_prefix.c_str());
+    if (ask) return il_topk >= 0 || il_w >= 0 || il_out >= 0;
+    if (!s->bad.empty()) return true;
+
+    const size_t span = ggml_nbytes(t);
+    if (il_topk >= 0) {
+        if (il_topk >= s->n_layer) { s->extra_topk++; return true; }
+        if (t->type != GGML_TYPE_I32 || t->ne[1] != s->n_tok || t->ne[2] != 1 || t->ne[3] != 1 ||
+            t->nb[0] != sizeof(int32_t)) {
+            s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld] (%s)", name, (long long) t->ne[0],
+                         (long long) t->ne[1], (long long) t->ne[2], ggml_type_name(t->type));
+            return true;
+        }
+        s->raw.resize(span);
+        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
+        auto & L = s->layers[il_topk];
+        for (int k = 0; k < s->n_tok; ++k) {
+            const int32_t * ids = (const int32_t *) (s->raw.data() + (size_t) k * t->nb[1]);
+            L.experts[s->pos0 + k].assign(ids, ids + t->ne[0]);
+        }
+        L.topk_seen++;
+        L.topk_ran_on = where(t);
+        return true;
+    }
+    if (il_w >= 0) {
+        if (il_w >= s->n_layer) return true;
+        auto & L = s->layers[il_w];
+        if (rank < L.w_rank) return true;
+        // [1, n_used, n_tok] or [n_used, n_tok]
+        const int ax = token_axis(t, s->n_tok);
+        if (ax < 0 || (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16)) {
+            s->bad = fmt("unexpected layout for %s", name);
+            return true;
+        }
+        s->raw.resize(span);
+        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
+        const int64_t per = ggml_nelements(t) / s->n_tok;
+        for (int k = 0; k < s->n_tok; ++k) {
+            std::vector<float> w;
+            w.reserve(per);
+            for (int64_t e = 0; e < per; ++e) {
+                int64_t idx[GGML_MAX_DIMS] = { 0, 0, 0, 0 };
+                int64_t rem = e;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+                    if (d == ax) continue;
+                    idx[d] = rem % t->ne[d];
+                    rem /= t->ne[d];
+                }
+                if (ax < GGML_MAX_DIMS) idx[ax] = k;
+                size_t off = 0;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) off += idx[d] * t->nb[d];
+                w.push_back(read_f(s->raw.data() + off, t->type));
+            }
+            L.weights[s->pos0 + k] = w;
+        }
+        L.w_rank = rank;
+        return true;
+    }
+    if (il_out >= 0) {
+        if (il_out >= s->n_layer) return true;
+        auto & L = s->layers[il_out];
+        const int ax = token_axis(t, s->n_tok);
+        if (ax < 0 || (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16)) {
+            s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld, %lld] with %d tokens", name,
+                         (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+                         s->n_tok);
+            return true;
+        }
+        s->raw.resize(span);
+        ggml_backend_tensor_get(t, s->raw.data(), 0, span);
+        const int64_t per = ggml_nelements(t) / s->n_tok;
+        for (int k = 0; k < s->n_tok; ++k) {
+            double sum = 0.0;
+            for (int64_t e = 0; e < per; ++e) {
+                int64_t idx[GGML_MAX_DIMS] = { 0, 0, 0, 0 };
+                int64_t rem = e;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+                    if (d == ax) continue;
+                    idx[d] = rem % t->ne[d];
+                    rem /= t->ne[d];
+                }
+                if (ax < GGML_MAX_DIMS) idx[ax] = k;
+                size_t off = 0;
+                for (int d = 0; d < GGML_MAX_DIMS; ++d) off += idx[d] * t->nb[d];
+                const double v = read_f(s->raw.data() + off, t->type);
+                sum += v * v;
+            }
+            L.norm[s->pos0 + k] = std::sqrt(sum);
+        }
+        L.out_values = per;
+        L.out_name = name;
+        L.ran_on = where(t);
+        L.out_seen++;
+        return true;
+    }
+    return true;
+}
+
+static std::string cmd_trace(const args_t & a) {
+    if (a.prompt.empty() && a.file.empty()) throw probe_error("trace needs -p PROMPT (or --file with the prompt)");
+    load_backends(a);
+    std::string prompt = a.prompt.empty() ? read_file(a.file) : a.prompt;
+
+    // --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
+    std::vector<std::string> patterns;
+    std::vector<llama_model_tensor_buft_override> ov;
+    if (a.n_cpu_moe > 0) {
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
+        for (int i = 0; i < a.n_cpu_moe; ++i) {
+            patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
+        }
+        for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
+        ov.push_back({ nullptr, nullptr });
+    }
+
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model * model = load_model(a, false, a.ngl, &ov);
+    const auto t1 = std::chrono::steady_clock::now();
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const std::string arch = meta(model, "general.architecture");
+
+    trace_state st;
+    st.n_layer = llama_model_n_layer(model);
+    if (arch == "qwen4exp") st.out_prefix = "l_last-";   // its layer output is the hc-wide residual, named l_last
+
+    // the text that goes in: the prompt as given, or rendered with the model's own chat template
+    std::string text = prompt;
+    std::string tmpl_used;
+    if (a.chat) {
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (!tmpl) { llama_model_free(model); throw probe_error("the model has no chat template; run without --chat"); }
+        llama_chat_message msg = { "user", prompt.c_str() };
+        std::vector<char> buf(prompt.size() * 2 + 4096);
+        int n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+        if (n > (int) buf.size()) {
+            buf.resize(n + 1);
+            n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+        }
+        if (n < 0) {
+            llama_model_free(model);
+            throw probe_error("llama.cpp's built-in chat templates do not know this model's template; run without "
+                              "--chat and pass the already rendered text");
+        }
+        text.assign(buf.data(), n);
+        tmpl_used = "llama_chat_apply_template (built-in template matched from the model's own)";
+    }
+    const bool add_special = true;     // BOS if the model asks for one, like llama-server and llama-expert-log
+    const bool parse_special = true;
+    const auto toks = tokenize(vocab, text, add_special, parse_special);
+    if (toks.empty()) { llama_model_free(model); throw probe_error("the prompt gave no tokens"); }
+    st.n_total = (int) toks.size();
+    st.layers.resize(st.n_layer);
+    for (auto & L : st.layers) {
+        L.experts.assign(st.n_total, {});
+        L.weights.assign(st.n_total, {});
+        L.norm.assign(st.n_total, NAN);
+    }
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = std::max<uint32_t>((uint32_t) a.n_ctx, (uint32_t) toks.size() + 1);
+    cp.n_batch = a.n_batch;
+    cp.n_ubatch = a.n_ubatch;
+    cp.n_seq_max = 1;
+    cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                       : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.cb_eval = trace_cb;
+    cp.cb_eval_user_data = &st;
+    cp.no_perf = true;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
+    const int n_batch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));   // one graph run per chunk
+
+    llama_batch batch = llama_batch_init(n_batch, 0, 1);
+    const auto t2 = std::chrono::steady_clock::now();
+    for (int i = 0; i < st.n_total; i += n_batch) {
+        const int n = std::min(n_batch, st.n_total - i);
+        batch.n_tokens = n;
+        for (int k = 0; k < n; ++k) {
+            batch.token[k] = toks[i + k];
+            batch.pos[k] = i + k;
+            batch.n_seq_id[k] = 1;
+            batch.seq_id[k][0] = 0;
+            batch.logits[k] = (a.all_outputs || i + k == st.n_total - 1) ? 1 : 0;
+        }
+        st.pos0 = i;
+        st.n_tok = n;
+        for (auto & L : st.layers) { L.w_rank = -1; L.topk_seen = 0; L.out_seen = 0; }
+        if (llama_decode(ctx, batch) != 0) {
+            llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
+            throw probe_error("llama_decode failed");
+        }
+        llama_synchronize(ctx);
+        if (!st.bad.empty()) {
+            llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
+            throw probe_error(st.bad);
+        }
+        for (int il = 0; il < st.n_layer; ++il) {
+            const auto & L = st.layers[il];
+            if (L.topk_seen > 1 || L.out_seen > 1) {
+                llama_batch_free(batch); llama_free(ctx); llama_model_free(model);
+                throw probe_error(fmt("layer %d was seen more than once in one graph run", il));
+            }
+        }
+    }
+    const auto t3 = std::chrono::steady_clock::now();
+
+    // next word: softmax over the whole vocabulary, in double, from the last token's logits
+    const float * logits = llama_get_logits_ith(ctx, -1);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+    double mx = -INFINITY;
+    for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
+    double z = 0.0;
+    for (int v = 0; v < n_vocab; ++v) z += std::exp((double) logits[v] - mx);
+    std::vector<int> order(n_vocab);
+    for (int v = 0; v < n_vocab; ++v) order[v] = v;
+    const int K = std::min(a.top, n_vocab);
+    std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int x, int y) {
+        return logits[x] != logits[y] ? logits[x] > logits[y] : x < y;
+    });
+
+    // ---- JSON
+    std::string o = "{\"ok\": true, \"command\": \"trace\", \"probe\": " + probe_json() + ",\n";
+    char desc[256] = { 0 };
+    llama_model_desc(model, desc, sizeof(desc));
+    int n_expert = 0, n_used = 0;
+    for (auto & L : st.layers) {
+        for (auto & e : L.experts) if (!e.empty()) { n_used = (int) e.size(); break; }
+        if (n_used) break;
+    }
+    const std::string ne = meta(model, arch + ".expert_count");
+    n_expert = ne.empty() ? 0 : atoi(ne.c_str());
+    o += " \"model\": {\"path\": " + json_str(a.model) + ", \"arch\": " + json_str(arch) + ", \"desc\": " +
+         json_str(desc) + ", \"n_layer\": " + std::to_string(st.n_layer) + ", \"n_embd\": " +
+         std::to_string(llama_model_n_embd(model)) + ", \"n_vocab\": " + std::to_string(n_vocab) +
+         ", \"n_expert\": " + std::to_string(n_expert) + ", \"n_expert_used\": " + std::to_string(n_used) + "},\n";
+    o += " \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_cpu_moe\": " +
+         std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " + std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
+         std::to_string(llama_n_batch(ctx)) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
+         ", \"flash_attn\": \"" + a.fa + "\", \"threads\": " + std::to_string(a.threads) +
+         ", \"chat\": " + (a.chat ? "true" : "false") + ", \"chat_template\": " + json_str(tmpl_used) +
+         ", \"add_special\": true, \"parse_special\": true, \"outputs\": \"" +
+         (a.all_outputs ? "every token (so the last layer runs every token too)" : "last token only") + "\"},\n";
+    o += " \"system\": {\"backends_from\": " + json_str(g_backend_dir) + ", \"system_info\": " +
+         json_str(llama_print_system_info()) + ", \"devices\": " + devices_json() + "},\n";
+    o += " \"prompt\": " + json_str(prompt) + ",\n \"text\": " + json_str(text) + ",\n";
+    o += " \"tokens\": [";
+    for (int i = 0; i < st.n_total; ++i) o += (i ? ", " : "") + token_json(vocab, toks[i], i);
+    o += "],\n";
+    o += " \"layer_out_norm_is\": " +
+         json_str("L2 norm, sqrt(sum of squares) summed in float64, of one token's row of the layer output "
+                  "tensor " + st.out_prefix + "<layer>" +
+                  (arch == "qwen4exp" ? " (the hc-wide residual stream: all hc copies of n_embd values)"
+                                      : " (n_embd values)")) + ",\n";
+    o += " \"router_weights_are\": \"the last of ffn_moe_weights, _softmax, _norm, _scaled that the graph has: the "
+         "weight each picked expert's output is multiplied by\",\n";
+    o += " \"layers\": [\n";
+    for (int il = 0; il < st.n_layer; ++il) {
+        const auto & L = st.layers[il];
+        o += std::string(il ? ",\n" : "") + "  {\"layer\": " + std::to_string(il) + ", \"out_tensor\": " +
+             json_str(L.out_name) + ", \"out_values_per_token\": " + std::to_string(L.out_values) +
+             ", \"ran_on\": " + json_str(L.ran_on) + ", \"out_norm\": [";
+        for (int k = 0; k < st.n_total; ++k) o += (k ? ", " : "") + jnum(L.norm[k]);
+        o += "]";
+        bool has = false;
+        for (auto & e : L.experts) if (!e.empty()) has = true;
+        if (has) {
+            o += ", \"router\": {\"weights_tensor\": " +
+                 json_str(L.w_rank >= 0 ? std::string(W_NAMES[L.w_rank]) + std::to_string(il) : "") +
+                 ", \"ran_on\": " + json_str(L.topk_ran_on) + ", \"experts\": [";
+            for (int k = 0; k < st.n_total; ++k) {
+                o += k ? ", [" : "[";
+                for (size_t j = 0; j < L.experts[k].size(); ++j) o += (j ? ", " : "") + std::to_string(L.experts[k][j]);
+                o += "]";
+            }
+            o += "], \"weights\": [";
+            for (int k = 0; k < st.n_total; ++k) {
+                o += k ? ", [" : "[";
+                for (size_t j = 0; j < L.weights[k].size(); ++j) o += (j ? ", " : "") + jnum(L.weights[k][j]);
+                o += "]";
+            }
+            o += "]}";
+        } else {
+            o += ", \"router\": null";
+        }
+        o += "}";
+    }
+    o += "\n ],\n";
+    o += " \"next\": {\"after_token\": " + std::to_string(st.n_total - 1) +
+         ", \"probs_are\": \"softmax over all " + std::to_string(n_vocab) +
+         " logits of the last token, float64, temperature 1\", \"top\": [";
+    for (int r = 0; r < K; ++r) {
+        const int v = order[r];
+        const double lp = (double) logits[v] - mx - std::log(z);
+        std::string tj = token_json(vocab, v);
+        tj.pop_back();
+        o += std::string(r ? ",\n   " : "\n   ") + tj + ", \"logit\": " + jnum(logits[v]) + ", \"logprob\": " +
+             jnum(lp, 12) + ", \"prob\": " + jnum(std::exp(lp), 12) + "}";
+    }
+    o += "]},\n";
+    const double load_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double run_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+    o += " \"timing_ms\": {\"load\": " + jnum(load_ms, 6) + ", \"decode_with_callback\": " + jnum(run_ms, 6) +
+         ", \"note\": \"measured; the eval callback splits the graph, so this is slower than plain llama.cpp\"}";
+    if (st.extra_topk) o += ",\n \"ignored_topk_tensors\": " + std::to_string(st.extra_topk);
+    o += "\n}\n";
+
+    llama_batch_free(batch);
+    llama_free(ctx);
+    llama_model_free(model);
+    return o;
+}
+
+// ------------------------------------------------------------------ weights
+
+static std::string cmd_weights(const args_t & a) {
+    if (a.model.empty()) throw probe_error("no model given (-m MODEL)");
+    if (a.tensor.empty()) throw probe_error("weights needs -t TENSOR");
+    if (a.rows.empty()) throw probe_error("weights needs --rows i,j,...");
+    llama_log_set(log_cb, nullptr);
+    ggml_context * meta_ctx = nullptr;
+    gguf_init_params gp = { /*no_alloc*/ true, /*ctx*/ &meta_ctx };
+    gguf_context * g = gguf_init_from_file(a.model.c_str(), gp);
+    if (!g) throw probe_error("cannot read the GGUF header of " + a.model);
+    const int64_t tid = gguf_find_tensor(g, a.tensor.c_str());
+    if (tid < 0) { gguf_free(g); ggml_free(meta_ctx); throw probe_error("no tensor named " + a.tensor); }
+    const ggml_type type = gguf_get_tensor_type(g, tid);
+    const int64_t * ne = gguf_get_tensor_ne(g, tid);
+    const int64_t nrows = ne[1] * ne[2] * ne[3];
+    const size_t row_bytes = ggml_row_size(type, ne[0]);
+    const uint64_t base = (uint64_t) gguf_get_data_offset(g) + gguf_get_tensor_offset(g, tid);
+    const auto * tr = ggml_get_type_traits(type);
+    std::vector<int64_t> rows;
+    {
+        std::stringstream ss(a.rows);
+        std::string part;
+        while (std::getline(ss, part, ',')) {
+            if (part.empty()) continue;
+            char * end = nullptr;
+            long long r = strtoll(part.c_str(), &end, 10);
+            if (*end || r < 0 || r >= nrows) {
+                gguf_free(g); ggml_free(meta_ctx);
+                throw probe_error(fmt("row '%s' is not in 0..%lld", part.c_str(), (long long) nrows - 1));
+            }
+            rows.push_back(r);
+        }
+    }
+    if (type != GGML_TYPE_F32 && !tr->to_float) {
+        gguf_free(g); ggml_free(meta_ctx);
+        throw probe_error(std::string("ggml has no decoder for type ") + ggml_type_name(type));
+    }
+#ifdef _WIN32
+    int wl = MultiByteToWideChar(CP_UTF8, 0, a.model.c_str(), -1, nullptr, 0);
+    std::wstring w(wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, a.model.c_str(), -1, &w[0], wl);
+    FILE * f = _wfopen(w.c_str(), L"rb");
+#else
+    FILE * f = fopen(a.model.c_str(), "rb");
+#endif
+    if (!f) { gguf_free(g); ggml_free(meta_ctx); throw probe_error("cannot open " + a.model); }
+    std::string o = "{\"ok\": true, \"command\": \"weights\", \"probe\": " + probe_json() + ",\n \"model\": " +
+                    json_str(a.model) + ", \"tensor\": " + json_str(a.tensor) + ", \"type\": " +
+                    json_str(ggml_type_name(type)) + ", \"shape\": [";
+    int nd = 1;
+    for (int d = 0; d < GGML_MAX_DIMS; ++d) if (ne[d] != 1) nd = d + 1;
+    for (int d = 0; d < nd; ++d) o += (d ? ", " : "") + std::to_string(ne[d]);
+    o += "], \"n_rows\": " + std::to_string(nrows) + ", \"row_bytes\": " + std::to_string(row_bytes) +
+         ", \"data_offset\": " + std::to_string(base) +
+         ", \"decoded_with\": \"ggml_get_type_traits(type)->to_float (F32 copied as is)\", \"floats\": \"%.9g\",\n"
+         " \"rows\": [";
+    std::vector<uint8_t> buf(row_bytes);
+    std::vector<float> vals(ne[0]);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const uint64_t off = base + (uint64_t) rows[i] * row_bytes;
+#ifdef _WIN32
+        const int sk = _fseeki64(f, (long long) off, SEEK_SET);
+#else
+        const int sk = fseeko(f, (off_t) off, SEEK_SET);
+#endif
+        if (sk != 0 || fread(buf.data(), 1, row_bytes, f) != row_bytes) {
+            fclose(f); gguf_free(g); ggml_free(meta_ctx);
+            throw probe_error(fmt("could not read row %lld (file too short?)", (long long) rows[i]));
+        }
+        if (type == GGML_TYPE_F32) memcpy(vals.data(), buf.data(), row_bytes);
+        else tr->to_float(buf.data(), vals.data(), ne[0]);
+        o += std::string(i ? ",\n  " : "\n  ") + "{\"row\": " + std::to_string(rows[i]) + ", \"values\": [";
+        for (int64_t k = 0; k < ne[0]; ++k) o += (k ? ", " : "") + jnum(vals[k]);
+        o += "]}";
+    }
+    o += "]}\n";
+    fclose(f);
+    gguf_free(g);
+    ggml_free(meta_ctx);
+    return o;
+}
+
+// ------------------------------------------------------------------ main
+
+static void write_out(const std::string & path, const std::string & s) {
+    if (path.empty()) {
+        fwrite(s.data(), 1, s.size(), stdout);
+        fflush(stdout);
+        return;
+    }
+#ifdef _WIN32
+    int wl = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring w(wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &w[0], wl);
+    FILE * f = _wfopen(w.c_str(), L"wb");
+#else
+    FILE * f = fopen(path.c_str(), "wb");
+#endif
+    if (!f || fwrite(s.data(), 1, s.size(), f) != s.size()) {
+        if (f) fclose(f);
+        throw probe_error("cannot write " + path);
+    }
+    fclose(f);
+}
+
+int main(int argc, char ** argv) {
+    std::setlocale(LC_NUMERIC, "C");
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    args_t a;
+    std::string out_path;
+    try {
+        const auto av = utf8_argv(argc, argv);
+        if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
+            write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
+                          ", \"commands\": [\"tokenize\", \"trace\", \"weights\", \"version\"]}\n");
+            return 0;
+        }
+        if (av.size() >= 2 && av[1] == "version") {
+            write_out("", "{\"ok\": true, \"command\": \"version\", \"probe\": " + probe_json() + "}\n");
+            return 0;
+        }
+        a = parse_args(av);
+        out_path = a.out;
+        g_verbose = a.verbose;
+        std::string o;
+        if (a.cmd == "tokenize") o = cmd_tokenize(a);
+        else if (a.cmd == "trace") o = cmd_trace(a);
+        else if (a.cmd == "weights") o = cmd_weights(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace or weights");
+        write_out(out_path, o);
+        return 0;
+    } catch (const std::exception & e) {
+        const std::string o = "{\"ok\": false, \"command\": " + json_str(a.cmd) + ", \"error\": " +
+                              json_str(e.what()) + "}\n";
+        try { write_out(out_path, o); } catch (...) { fwrite(o.data(), 1, o.size(), stdout); }
+        return 1;
+    }
+}

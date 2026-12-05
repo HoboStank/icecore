@@ -1,0 +1,97 @@
+# icecore-probe
+
+A small C++ program on llama.cpp's own library, at the pinned build `b13019`. It gives icecore the real numbers
+that only the engine can give: the model's own tokens, the router's real expert picks, the size of each layer's
+output, the real next-word scores, and real weight rows decoded with ggml's own decoders.
+
+## How it is built (the way that was used)
+
+**Linked against the shared libraries in the OFFICIAL release archives**, with headers from the llama.cpp source at
+the same tag. Nothing of llama.cpp is compiled here.
+
+- Headers: `git clone --depth 1 --branch b13019 https://github.com/ggml-org/llama.cpp` (only `include/` and
+  `ggml/include/` are used).
+- Libraries: the probe calls three of them, `llama`, `ggml` (backend loader, devices) and `ggml-base` (tensors,
+  type decoders, the GGUF reader). The backends (CPU variants, CUDA, Vulkan) are loaded at run time from the same
+  folder with `ggml_backend_load_all_from_path`, so one probe binary works with the official CPU, CUDA and Vulkan
+  builds (checked on Windows with all three).
+- Windows: the release zips carry DLLs but no import libraries. `CMakeLists.txt` makes them at configure time from
+  each DLL's own export table: `dumpbin /exports` -> `.def` -> `lib /def /machine:x64` (MSVC's own tools). The API
+  is declared `dllimport` (`LLAMA_SHARED`, `GGML_SHARED`), and the C runtime is the DLL one (`/MD`), like the
+  release.
+- Linux: links to `libllama.so`, `libggml.so`, `libggml-base.so` from the `ubuntu-x64` tarball; rpath `$ORIGIN` and
+  `$ORIGIN/../llama`.
+- The fallback in the plan (building llama.cpp at the tag with `GGML_BACKEND_DL`) was not needed.
+
+Build on Windows (Visual Studio 2022 or its Build Tools with the C++ workload; uses its bundled CMake and Ninja):
+
+    probe\build-windows.cmd [LLAMA_SRC] [LLAMA_LIB_DIR]
+    (defaults: local\llama.cpp-src and local\llama\cpu; output probe\build\icecore-probe.exe)
+
+Build on Linux:
+
+    cmake -S probe -B probe/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_SRC=... -DLLAMA_LIB_DIR=...
+    cmake --build probe/build
+
+CI: `.github/workflows/probe.yml` downloads the release archive (sha256 checked), builds for Windows x64 and Linux
+x64, checks `tokenize` against the release's own `llama-tokenize`, and uploads the binaries as workflow artifacts.
+
+## Running it
+
+The probe needs llama.cpp's libraries: put it next to them (`<home>/llama/`), or put that folder on `PATH` (Windows)
+/ `LD_LIBRARY_PATH` (Linux). The backends are loaded from `--llama-dir DIR`, else env `ICECORE_LLAMA_DIR`, else the
+folder llama's own library was loaded from. The helper does all this in `helper/icecore/probe.py`.
+
+Every command prints one JSON object (or writes it to `--out FILE`). An error is
+`{"ok": false, "command": ..., "error": "<plain message>"}` with exit code 1. `-v` shows llama.cpp's log on stderr.
+
+### `tokenize -m MODEL (-p TEXT | --file FILE)`
+The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when the model's `add_bos` flag asks for
+it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,
+`--no-parse-special`, `--no-escape` change that. `--file` holds one text per line. Pieces are printed with special
+tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `piece_hex`.
+
+### `trace -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c 2048] [-b 512] [-ub 512] [-fa auto] [--n-cpu-moe N]`
+One prompt through the model with llama.cpp's eval callback (`cb_eval`). The prompt is used as given (no escapes;
+`--file` reads it from a file byte for byte), tokenised like llama-server (BOS if the model asks, special tokens
+parsed). `--chat` renders it first with `llama_chat_apply_template` (llama.cpp's built-in templates).
+
+- Router picks: tensor `ffn_moe_topk-<layer>` (I32, the experts chosen for each token, in the router's order) and
+  the weights from the last of `ffn_moe_weights`, `_softmax`, `_norm`, `_scaled` the graph has (the number each
+  expert's output is multiplied by). Same names for `qwen3moe` and `qwen4exp` at b13019 (`build_moe_ffn`).
+- Layer output size: the L2 norm (square root of the sum of squares, summed in float64) of one token's row of the
+  layer output: `l_out-<layer>` (n_embd values) for most models; for `qwen4exp`, whose residual is hc copies wide,
+  `l_last-<layer>` (all n_embd x hc values).
+- Every token is decoded with an output requested, so the last layer runs every token (the graph otherwise crops it
+  to the output rows). Chunks are `min(n_batch, n_ubatch)` tokens, one graph run each.
+- Next words: the last token's logits, softmax over the whole vocabulary in float64 (temperature 1), top K by logit.
+- `ran_on` is the buffer type the observed tensor lived in (for example `CUDA0`, `Vulkan0`, `CPU`).
+- Note: asking the callback for a tensor splits the graph there, so fused kernels around it are not used. Values
+  can differ from a plain run in the last bits (see the M4-2 check).
+
+Output shape (abridged):
+
+    {"ok": true, "command": "trace", "probe": {"name", "version", "llama_build"},
+     "model": {"path", "arch", "desc", "n_layer", "n_embd", "n_vocab", "n_expert", "n_expert_used"},
+     "settings": {"n_gpu_layers", "n_cpu_moe", "n_ctx", "n_batch", "n_ubatch", "flash_attn", "threads", "chat",
+                  "chat_template", "add_special", "parse_special", "outputs"},
+     "system": {"backends_from", "system_info", "devices": [{"name", "description", "type",
+                "memory_free_bytes", "memory_total_bytes"}]},
+     "prompt": str, "text": str (what was tokenised),
+     "tokens": [{"i", "id", "piece", ("piece_hex")}],
+     "layer_out_norm_is": str, "router_weights_are": str,
+     "layers": [{"layer", "out_tensor", "out_values_per_token", "ran_on", "out_norm": [per token],
+                 "router": null | {"weights_tensor", "ran_on", "experts": [[k ids] per token],
+                                   "weights": [[k floats] per token]}}],
+     "next": {"after_token", "probs_are", "top": [{"id", "piece", "logit", "logprob", "prob"}]},
+     "timing_ms": {"load", "decode_with_callback", "note"}}
+
+### `weights -m MODEL -t TENSOR --rows i,j,...`
+Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
+decoded with `ggml_get_type_traits(type)->to_float` (F32 copied as is). A row is `ne0` values; rows count across
+the other dimensions. Floats are printed with `%.9g`, which gives every float32 back exactly.
+
+## Checks
+- `probe/check_tokenize.py`: 15 varied sentences against `llama-tokenize` (M1-4).
+- `tests/test_probe.py`: version, errors, tokenize, weights against the `gguf` package (max difference 0), a CPU
+  trace; a MoE trace with `ICECORE_TEST_MOE=1`. Skips when the probe, the libraries or the models are missing.

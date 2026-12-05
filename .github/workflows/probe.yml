@@ -1,0 +1,101 @@
+# Builds icecore-probe for Windows x64 and Linux x64 against the OFFICIAL llama.cpp release libraries of the pinned
+# build, checks it (tokenize against the release's own llama-tokenize on two vocab files with different tokenizers),
+# and uploads the binaries as workflow artifacts. No releases are made here.
+name: probe
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "probe/**"
+      - ".github/workflows/probe.yml"
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_TAG: b13019
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            name: windows-x64
+            asset: llama-b13019-bin-win-cpu-x64.zip
+            sha256: f28f04c9b7f127ac0ab0c2cb2cc0fc602fc8bd395a3876192c81bacc98fbc6f4
+          - os: ubuntu-24.04
+            name: linux-x64
+            asset: llama-b13019-bin-ubuntu-x64.tar.gz
+            sha256: f9f088c9ec75e5a6efbd601edaabba8007d047ceba416d02200c9d02c5812c16
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: llama.cpp headers at the pinned tag
+        run: git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp local/llama.cpp-src
+
+      - name: official release libraries (sha256 checked)
+        run: |
+          mkdir -p local/dl local/llama/release
+          curl -sSL -o "local/dl/${{ matrix.asset }}" \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/${{ matrix.asset }}"
+          got=$(sha256sum "local/dl/${{ matrix.asset }}" | cut -d' ' -f1)
+          echo "sha256 $got"
+          test "$got" = "${{ matrix.sha256 }}"
+          case "${{ matrix.asset }}" in
+            *.zip) unzip -q "local/dl/${{ matrix.asset }}" -d local/llama/release ;;
+            *) tar -xzf "local/dl/${{ matrix.asset }}" -C local/llama/release ;;
+          esac
+          lib=$(find local/llama/release \( -name llama.dll -o -name libllama.so \) | head -n1)
+          test -n "$lib"
+          # on Windows, pwd -W gives a D:/... path that cmd, CMake and Python all understand
+          echo "LIBDIR=$(cd "$(dirname "$lib")" && (pwd -W 2>/dev/null || pwd))" >> "$GITHUB_ENV"
+          ls "$(dirname "$lib")"
+
+      - name: build (Windows, MSVC; import libraries made from the release DLLs)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call probe\build-windows.cmd "%CD%\local\llama.cpp-src" "%LIBDIR%"
+
+      - name: build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S probe -B probe/build -DCMAKE_BUILD_TYPE=Release \
+            -DLLAMA_SRC="$PWD/local/llama.cpp-src" -DLLAMA_LIB_DIR="$LIBDIR"
+          cmake --build probe/build -j
+
+      - name: check (tokenize against the release's llama-tokenize)
+        run: |
+          exe=probe/build/icecore-probe; [ -f "$exe.exe" ] && exe="$exe.exe"
+          libposix=$(cygpath -u "$LIBDIR" 2>/dev/null || echo "$LIBDIR")
+          export PATH="$libposix:$PATH" LD_LIBRARY_PATH="$libposix"
+          "$exe" version
+          python probe/check_tokenize.py --probe "$exe" --llama-dir "$LIBDIR" --out probe/build/tokenize-check.json \
+            local/llama.cpp-src/models/ggml-vocab-qwen2.gguf local/llama.cpp-src/models/ggml-vocab-llama-spm.gguf
+          # an error comes back as JSON with a plain message and a non-zero exit code
+          if "$exe" weights -m local/llama.cpp-src/models/ggml-vocab-qwen2.gguf -t no.such.tensor --rows 0 > err.json; then
+            echo "expected a failure"; exit 1
+          fi
+          cat err.json; grep -q '"ok": false' err.json
+
+      - name: package
+        run: |
+          mkdir -p dist
+          if [ -f probe/build/icecore-probe.exe ]; then cp probe/build/icecore-probe.exe dist/; else cp probe/build/icecore-probe dist/; fi
+          cp probe/build/tokenize-check.json dist/
+          printf 'icecore-probe for %s, built against the official llama.cpp %s release libraries (%s, sha256 %s).\nPut it next to those libraries, or run it with --llama-dir.\n' \
+            "${{ matrix.name }}" "$LLAMA_TAG" "${{ matrix.asset }}" "${{ matrix.sha256 }}" > dist/BUILD-INFO.txt
+          (cd dist && sha256sum * > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icecore-probe-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
