@@ -183,7 +183,8 @@ const BLOCKS = {
   layer: {
     title: (M, L) => `Layer ${rd(L.il, "tensor names blk." + L.il + ".*")}: a ${layerName(L)}`, chip: "layer", color: "var(--s0)",
     plain: (M, L) => `Every layer has two halves: <b>first</b> a token mixer (${L.mixer === "linear" ? "fast memory" : L.mixer === "attention" ?
-      (L.window ? `attention that looks back ${rd(fmt(L.window), "header key " + M.KN("attention.sliding_window"))} tokens` : "attention over the whole text") : "none"})
+      (L.window ? `attention that looks back ${rd(fmt(L.window), "header key " + M.KN("attention.sliding_window") + "; " + L.windowHow)} tokens` :
+      L.windowHow ? `<span data-nonum="label" data-tip="${esc(L.windowHow)}">attention over the whole text</span>` : "attention over the whole text") : "none"})
       that blends in information from earlier words, <b>then</b> the thinking half (${L.ffn === "experts" ? "experts" : L.ffn === "dense" ? "a feed-forward network" : "none"})
       that works on this word alone.`,
     why: (M, L) => `This layer holds ${wk(fmtBytes(L.bytes), `the sizes of this layer's ${L.tensors.length} tables added up`)} of the file.`,

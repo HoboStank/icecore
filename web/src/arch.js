@@ -95,11 +95,24 @@ function buildModel(h, info = {}) {
     if (Array.isArray(recurrent) && recurrent.length === layers.length) {
       L.mixerHow += `; ${KN("attention.recurrent_layers")}[${L.il}] = ${recurrent[L.il]}`;
     }
+    // Which layers look back only a window: llama.cpp b13019's own rules (src/llama-hparams.cpp set_swa_pattern,
+    // src/models/gemma3.cpp, src/models/phi3.cpp). A per-layer array in the file wins; a period n gives
+    // "windowed unless il % n == n - 1"; Gemma 3's default period is 6; Phi-3's window is switched off by llama.cpp.
     L.window = null;
+    L.windowHow = null;
     if (L.mixer === "attention" && swaWindow) {
-      if (Array.isArray(swaPattern)) L.window = swaPattern[L.il] ? swaWindow : null;
-      else if (arch === "gemma3") L.window = (L.il + 1) % 6 === 0 ? null : swaWindow;  // llama.cpp's gemma3 rule: every 6th layer sees everything
-      else L.window = swaWindow;
+      const period = typeof swaPattern === "number" ? swaPattern : arch === "gemma3" ? 6 : null;
+      if (Array.isArray(swaPattern)) {
+        L.window = swaPattern[L.il] ? swaWindow : null;
+        L.windowHow = `${KN("attention.sliding_window_pattern")}[${L.il}] = ${swaPattern[L.il]}`;
+      } else if (arch === "phi3") {
+        L.windowHow = `the file gives a window of ${swaWindow}, but llama.cpp switches Phi-3's window off: every layer sees everything`;
+      } else if (period) {
+        L.window = period === 0 || L.il % period < period - 1 ? swaWindow : null;
+        L.windowHow = `llama.cpp's rule with period ${period}${typeof swaPattern === "number" ? " (from the file)" : " (Gemma 3's default)"}: layer ${L.il} % ${period} = ${L.il % period}`;
+      } else {
+        L.windowHow = `the file gives a window of ${swaWindow} but not which layers use it`;
+      }
     }
     L.ffn = p.experts ? "experts" : p.ffn ? "dense" : "none";
     L.bytes = L.tensors.reduce((a, t) => a + t.bytes, 0);
