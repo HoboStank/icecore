@@ -37,6 +37,7 @@ def fit(llama_dir, model_path, extra_args=(), timeout=600):
     exe = os.path.join(llama_dir, EXE)
     if not os.path.isfile(exe):
         return {"ok": False, "why": f"llama.cpp's fit calculator is not installed ({EXE} missing)"}
+    model_path = os.path.abspath(model_path)   # the tools run inside the llama.cpp folder
     cmd = [exe, "-m", model_path, "-v", *extra_args]
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                        cwd=llama_dir)

@@ -4,6 +4,7 @@ One server at a time. Speeds come from the server's own per-reply timings; nothi
 """
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -55,14 +56,19 @@ def start(llama_dir, model_path, args, log_dir, wait=600):
         raise RuntimeError(f"{EXE} is not installed in the llama.cpp folder")
     port = _free_port()
     log = os.path.join(log_dir, "llama-server.log")
+    model_path = os.path.abspath(model_path)   # the tools run inside the llama.cpp folder
     cmd = [exe, "-m", model_path, "--host", "127.0.0.1", "--port", str(port), "--metrics", *args]
     fh = open(log, "w", encoding="utf-8", errors="replace")
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=llama_dir, creationflags=flags)
+    # llama-server lets any web page in the browser call it (CORS is open), so every start gets its own random key,
+    # passed in the environment (not on the command line) and known only to this helper.
+    key = secrets.token_hex(24)
+    env = dict(os.environ, LLAMA_API_KEY=key)
+    proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=llama_dir, creationflags=flags, env=env)
     global _srv
     with _lock:
         _srv = {"proc": proc, "port": port, "model": model_path, "args": list(args), "log": log,
-                "started": time.strftime("%Y-%m-%d %H:%M:%S"), "cmd": cmd}
+                "started": time.strftime("%Y-%m-%d %H:%M:%S"), "cmd": cmd, "key": key}
     t0 = time.time()
     while time.time() - t0 < wait:
         if proc.poll() is not None:
@@ -101,7 +107,7 @@ def call(path, body=None, timeout=600):
         raise RuntimeError("no model is loaded: load one on the Live page first")
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(f"http://127.0.0.1:{s['port']}{path}", data=data,
-                                 headers={"Content-Type": "application/json"} if data else {})
+                                 headers={"Authorization": "Bearer " + s["key"], **({"Content-Type": "application/json"} if data else {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8")
     return json.loads(raw) if raw.strip().startswith(("{", "[")) else raw
