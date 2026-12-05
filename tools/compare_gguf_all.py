@@ -117,6 +117,34 @@ def ref_type_string(types):
     return s
 
 
+def _tolerant_reader(path):
+    """GGUFReader that keeps going past tensor types the gguf package does not know (files from forked builds):
+    such tensors get type name UNKNOWN_<id> and no byte count; everything else is the package's own reading."""
+    import types
+    import gguf
+
+    class Tolerant(gguf.GGUFReader):
+        def _build_tensors(self, start_offs, fields):
+            out = []
+            for field in fields:
+                _nl, name_data, _nd, dims, raw_dtype, offset_tensor = field.parts
+                tid = int(raw_dtype[0])
+                n = 1
+                for d in dims.tolist():
+                    n *= int(d)
+                try:
+                    qt = gguf.GGMLQuantizationType(tid)
+                    bs, ts = gguf.GGML_QUANT_SIZES[qt]
+                    tname, nb = qt.name, n * ts // bs
+                except ValueError:
+                    tname, nb = f"UNKNOWN_{tid}", None
+                out.append(types.SimpleNamespace(name=str(bytes(name_data), encoding="utf-8"), type_name=tname,
+                                                 shape=dims, n_elements=n, n_bytes=nb,
+                                                 data_offset=int(start_offs + offset_tensor[0])))
+            self.tensors = out
+    return Tolerant(path)
+
+
 def compare_file(path, max_diffs=20):
     """Compare our reader with gguf.GGUFReader on one file. -> dict with "status" equal / differ / errors."""
     import gguf
@@ -125,6 +153,10 @@ def compare_file(path, max_diffs=20):
         st = os.stat(path)
         res["size"] = st.st_size
         res["links"] = st.st_nlink
+    except FileNotFoundError as e:   # deleted between the walk and the check (e.g. a test's temp file)
+        res["status"] = "gone"
+        res["error"] = str(e)
+        return res
     except OSError as e:
         res["status"] = "unreadable"
         res["error"] = str(e)
@@ -137,8 +169,19 @@ def compare_file(path, max_diffs=20):
         mine_err = f"{type(e).__name__}: {e}"
     res["mine_s"] = round(time.time() - t0, 3)
     t0 = time.time()
+    unknown_types = False
     try:
         ref = gguf.GGUFReader(path)
+    except ValueError as e:
+        if "is not a valid GGMLQuantizationType" not in str(e):
+            ref_err = f"{type(e).__name__}: {e}"
+        else:   # a forked build's own tensor types: compare everything the package can still read
+            try:
+                ref = _tolerant_reader(path)
+                unknown_types = True
+                res["note"] = f"gguf package does not know some tensor types ({e}); compared with its reader "                               "told to skip only the type lookup: names, shapes, type ids, offsets, metadata"
+            except Exception as e2:  # noqa: BLE001
+                ref_err = f"{type(e2).__name__}: {e2}"
     except Exception as e:  # noqa: BLE001
         ref_err = f"{type(e).__name__}: {e}"
     res["ref_s"] = round(time.time() - t0, 3)
@@ -188,15 +231,15 @@ def compare_file(path, max_diffs=20):
     if len(mine.tensors) != len(ref.tensors):
         diff("tensor count", len(mine.tensors), len(ref.tensors))
     for a, b in zip(mine.tensors, ref.tensors):
-        exp = (b.name, [int(x) for x in b.shape], b.tensor_type.name, int(b.n_elements), int(b.n_bytes),
-               int(b.data_offset))
+        exp = (b.name, [int(x) for x in b.shape], getattr(b, "type_name", None) or b.tensor_type.name,
+               int(b.n_elements), None if b.n_bytes is None else int(b.n_bytes), int(b.data_offset))
         got = (a.name, list(a.shape), a.type_name, a.n_elements, a.n_bytes, a.offset)
         if got != exp:
             diff(f"tensor {b.name}", got, exp)
     res["tensors"] = len(ref.tensors)
     res["keys"] = len(ref_keys)
     res["arch"] = mine.arch
-    res["status"] = "equal" if not res.get("n_diffs") else "differ"
+    res["status"] = ("equal-unknown-types" if unknown_types else "equal") if not res.get("n_diffs") else "differ"
     # the cheap read (big arrays skipped) must agree with the full read on everything else
     cheap = read_gguf(path, load_big_arrays=False)
     for k, v in cheap.kv.items():
@@ -264,12 +307,14 @@ def main(argv=None):
     counts = {}
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-    n_ok = counts.get("equal", 0)
+    n_ok = counts.get("equal", 0) + counts.get("equal-unknown-types", 0)
+    gone = counts.get("gone", 0)
+    checked = len(results) - gone
     summary = {"when": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
                "files": len(results), "unique_files": len(ids), "counts": counts,
-               "equal": f"{n_ok} of {len(results)}", "hardlinked_sets": linked, "walk": stats, "roots": roots,
+               "equal": f"{n_ok} of {checked}", "gone_before_check": gone, "hardlinked_sets": linked, "walk": stats, "roots": roots,
                "skip_list": {"paths": skip_paths, "names": skip_names},
-               "pass": n_ok == len(results) and len(results) > 0}
+               "pass": n_ok == checked and checked > 0}
     print(json.dumps({k: v for k, v in summary.items() if k not in ("hardlinked_sets",)}, indent=1))
     if a.out:
         os.makedirs(a.out, exist_ok=True)

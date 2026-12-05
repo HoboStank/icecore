@@ -34,6 +34,8 @@ def same_f32(a, b):
 
 @pytest.mark.parametrize("type_name", dequant.SUPPORTED)
 def test_random_blocks(type_name):
+    if type_name not in gguf.GGMLQuantizationType.__members__:
+        pytest.skip(f"this gguf package has no {type_name}")
     qt = gguf.GGMLQuantizationType[type_name]
     bs, ts = gguf.GGML_QUANT_SIZES[qt]
     rng = np.random.default_rng(1234 + qt.value)
