@@ -51,6 +51,10 @@ def make_handler(app):
             self.wfile.write(data)
 
         def _dispatch(self, method):
+            # only this PC's own address: a web page that points its own name at 127.0.0.1 (DNS rebinding) is refused
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in ("127.0.0.1", "localhost"):
+                return self._send(403, {"error": "this helper only answers at 127.0.0.1"})
             u = urlparse(self.path)
             if method == "GET" and u.path in ("/", "/index.html"):
                 pages = find_pages()
