@@ -7,7 +7,18 @@ body:
     attributes:
       value: |
         This is the most useful thing you can do right now. icecore has only been tested on a few PCs, and every card is a bit different.
+
+        **One card, one issue.** Search the issues for your card first. If it's already there, add a comment to that issue instead of opening a new one.
         Put your card in the title, for example "Tester: RX 7900 XTX 24 GB".
+
+        **How to test** (about 15 minutes, plus the first download):
+        1. From the Releases page, download the start script for your system and run it (the README's "Start it" says how).
+        2. On the Start page, check that your card and its memory show, then open one of your models.
+        3. In Explore, click down to one neuron. Then try Follow one word with a sentence of your own.
+        4. Switch Live on (top of Explore), ask a short question, and note the two speeds in the bar at the bottom.
+        5. Fill in this form. Ticking what worked is enough; the notes are a bonus.
+
+        If something is broken, also open a **Something is broken** issue for it, so it gets fixed on its own.
   - type: input
     id: gpu
     attributes:
@@ -22,6 +33,12 @@ body:
       placeholder: Windows 11 / Ubuntu 24.04 / ...
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: icecore version
+      description: The start window says it on its last line, for example "icecore 1.0.0 is running at ..."
+      placeholder: 1.0.0
   - type: input
     id: build
     attributes:
@@ -39,8 +56,22 @@ body:
         - label: Follow one word traced a sentence
         - label: Live loaded a model and it answered
         - label: Every page fits my screen without scrolling
+  - type: input
+    id: live
+    attributes:
+      label: Live's two speeds, and the model
+      description: From the bar at the bottom of Explore with Live on.
+      placeholder: "Qwen3 30B A3B Q4_K_M: 190 tokens/s with Live on, 345 off"
   - type: textarea
     id: notes
     attributes:
       label: Anything odd, slow or confusing?
-      description: Numbers that look wrong, a page that's hard to follow, speeds on the Live page. Screenshots help.
+      description: Numbers that look wrong, a page that's hard to follow, a step you got stuck on. Screenshots help.
+  - type: textarea
+    id: log
+    attributes:
+      label: The start log, if the first run went wrong
+      description: |
+        It's `logs/start.log` in icecore's folder (`%LOCALAPPDATA%\icecore` on Windows, `~/.local/share/icecore` on Linux).
+        It shows your user folder's path, so blank out your user name if you like.
+      render: text

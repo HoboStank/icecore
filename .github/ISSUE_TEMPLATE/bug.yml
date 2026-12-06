@@ -25,7 +25,7 @@ body:
       placeholder: |
         1. Opened icecore
         2. Picked my model on the Start page
-        3. Clicked Live, then Load
+        3. Switched Live on in Explore and asked a question
   - type: dropdown
     id: page
     attributes:
