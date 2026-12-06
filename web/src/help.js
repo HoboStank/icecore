@@ -3,7 +3,7 @@
 
 VIEWS.help = function () {
   const pane = newPane();
-  pane.dataset.cols = "0,0,1,1";
+  pane.dataset.cols = "0,0,1,1,1";
   pane.innerHTML = `<h1>Start here</h1>
     <p class="lead">icecore lets you look inside an AI model file on your own PC: every layer, every table, the real router picks
       and next-word scores, with real numbers only.</p>
@@ -16,15 +16,13 @@ VIEWS.help = function () {
     <div class="card"><h3>Starting it</h3>
       <p><b>Windows:</b> double-click <code>icecore-windows.bat</code>. <b>Linux:</b> open a terminal in its folder and run
       <code>bash icecore-linux.sh</code>.</p>
-      <p>The first run sets everything up in one folder and opens this page in your browser. It downloads three things, each
-      checked against its published fingerprint (<code>sha256</code>): <code>uv</code> (which brings its own Python), the icecore helper, and the
-      official llama.cpp build for your graphics card (NVIDIA, other cards through Vulkan, or CPU only). Later runs just start it.
-      No admin rights are needed.</p></div>
+      <p>The first run sets up one folder and opens this page. It downloads three things, each checked against its published
+      fingerprint (<code>sha256</code>): <code>uv</code> (which brings its own Python), the icecore helper, and the official llama.cpp
+      build for your graphics card (NVIDIA, other cards through Vulkan, or CPU only). Later runs just start it. No admin rights needed.</p></div>
     <div class="card"><h3>"Do you want to run this?"</h3>
       <p>Windows may warn you that <code>icecore-windows.bat</code> is from an unknown publisher. That's because it isn't signed:
       signing costs money every year, and icecore is free. The script is short plain text and all of icecore's code is public, so
-      you can read it (or ask someone you trust to) and decide for yourself. Files the script downloads by itself don't get that
-      warning.</p></div>
+      you can read it (or ask someone you trust to) and decide for yourself.</p></div>
     <div class="card"><h3>Removing it</h3>
       <p>Everything lives in one folder: <code>%LOCALAPPDATA%\\icecore</code> on Windows, <code>~/.local/share/icecore</code> on Linux.
       Close icecore's window and delete that folder: that's all. Your model files are never moved or changed.</p></div>

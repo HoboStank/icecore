@@ -246,7 +246,7 @@ async function boot() {
     try {
       STATE.models = await API.get("/api/models");
       const ids = (STATE.models.models || []).map(m => m.id);
-      const want = localStorage.getItem("icecore-model");
+      const want = new URLSearchParams(location.search).get("model") || localStorage.getItem("icecore-model");
       if (ids.length) await openModel(ids.includes(want) ? want : ids[0]);
     } catch (e) { console.error(e); }
   }
