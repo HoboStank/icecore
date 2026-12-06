@@ -119,6 +119,9 @@ Beginner or expert, you can help, and most of it needs no code: test it on your 
 or ask a question. Each has its own form under **Issues** > **New issue**. To write code, see
 [CONTRIBUTING.md](CONTRIBUTING.md). Everyone who helps is listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
+**Talk about it:** questions, ideas and your setups are welcome in the icecore Facebook group,
+[icecore: local AI lab](https://www.facebook.com/groups/icecorelab). Bugs and test reports go in **Issues**, so they don't get lost in a feed.
+
 ## For developers
 
 - `helper/`: the local helper (Python, standard library only), serving the pages and a JSON API on 127.0.0.1.

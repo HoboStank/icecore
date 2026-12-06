@@ -1,1 +1,5 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Questions and chat
+    url: https://www.facebook.com/groups/icecorelab
+    about: Questions, ideas and setups are welcome in the icecore Facebook group. Bugs and test reports go in the forms above.

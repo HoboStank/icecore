@@ -9,7 +9,7 @@ Beginner or expert, theres something here for you. Most of the useful help needs
 | test it on your card | Open a **Tester: my card** issue. Every new card helps, AMD, Intel, older NVIDIA and Linux most of all |
 | report something broken | Open a **Something is broken** issue. Say what you did and what you saw. A screenshot beats a long description |
 | suggest something | Open an **Idea or request** issue. New pages, clearer wording, things you wish you could see inside a model |
-| ask how something works | Open a **Question** issue. If you're confused, someone else is too, so the answer helps everyone |
+| ask how something works | Open a **Question** issue, or ask in the [Facebook group](https://www.facebook.com/groups/icecorelab). If you're confused, someone else is too, so the answer helps everyone |
 | fix a word or an explanation | Open an issue with the page and the better wording. If a sentence lost you, thats a bug too |
 
 Issues are under the **Issues** tab, then **New issue**. You need a free GitHub account.
