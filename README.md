@@ -76,7 +76,7 @@ Not tested yet, and what this release is for:
 
 - AMD and Intel cards (icecore uses llama.cpp's Vulkan build for them),
 - older NVIDIA cards and other drivers,
-- a real Linux PC with a graphics card (Linux has only run in GitHub's automatic tests, on the CPU),
+- a real Linux PC with a graphics card (Linux has only run on the CPU, in Ubuntu 24.04 under WSL on the same PC),
 - a fresh Windows without Microsoft's C++ runtime (icecore checks for it and says what to get, but no fresh PC has
   tried it yet),
 - Live on a card with much less memory than the model needs (llama.cpp's fit calculator picks settings that put
