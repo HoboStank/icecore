@@ -334,6 +334,13 @@ def gpu_live():
     return out
 
 
+def _is_nvidia(d):
+    """An NVIDIA card, judged by its backend and not only by its name:
+    llama.cpp calls a Quadro just "Quadro RTX 4000", with no "NVIDIA" in the
+    name, so testing the name alone misses every Quadro."""
+    return d["id"].startswith("CUDA") or "nvidia" in d["name"].lower()
+
+
 def read_gpus(llama_dir=None):
     llama_dir = llama_dir or default_llama_dir()
     gpus, note = [], None
@@ -344,7 +351,7 @@ def read_gpus(llama_dir=None):
     if not devs:
         note = not_available("llama.cpp found no graphics card it can use (this build runs on the CPU)")
     nv, nv_err = [], None
-    if any("nvidia" in d["name"].lower() for d in devs):
+    if devs:
         try:
             nv = read_nvml()
         except OSError as e:
@@ -355,19 +362,19 @@ def read_gpus(llama_dir=None):
         g = {"id": d["id"], "name": measured(d["name"], how),
              "total_mib": measured(d["total_mib"], how, "MiB"), "free_mib": measured(d["free_mib"], how, "MiB")}
         match = None
-        if "nvidia" in d["name"].lower():
-            for n in nv:
-                if n["index"] not in used and (n["name"] in d["name"] or d["name"] in n["name"]):
-                    match = n
-                    used.add(n["index"])
-                    break
+        for n in nv:
+            if n["index"] not in used and (n["name"] in d["name"] or d["name"] in n["name"]):
+                match = n
+                used.add(n["index"])
+                break
         if match:
             for k in ("busy_pct", "temp_c", "used_mib"):
                 g[k] = match[k]
             g["nvml_index"] = match["index"]
         else:
-            why = ("NVML is NVIDIA's library, so busy and temperature are only read on NVIDIA cards"
-                   if "nvidia" not in d["name"].lower() else f"NVML did not answer: {nv_err or 'card not found'}")
+            why = (f"NVML did not answer: {nv_err or 'card not found'}"
+                   if _is_nvidia(d) or nv else
+                   "NVML is NVIDIA's library, so busy and temperature are only read on NVIDIA cards")
             for k in ("busy_pct", "temp_c", "used_mib"):
                 g[k] = not_available(why)
         gpus.append(g)

@@ -7,6 +7,13 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Fixed
+
+- Busy, temperature and used-memory readings for Quadro cards — and any NVIDIA card whose llama.cpp name
+  drops the "NVIDIA" brand (a Quadro RTX 4000 is listed as just "Quadro RTX 4000"). The machine read only
+  asked NVML about cards with "nvidia" in their name, so those cards never got their NVML readings; NVML
+  is now asked whenever a card is present, and its cards are matched by name as before.
+
 ## [1.0.0] - 2026-12-06
 
 The first release, for Windows and Linux.
