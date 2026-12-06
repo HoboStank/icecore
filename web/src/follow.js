@@ -63,11 +63,11 @@ function drawFollow() {
   let svg = `<svg viewBox="0 0 ${W} ${H}"><text x="0" y="12" class="tiny" data-nonum="label">layer · output size · experts</text>`;
   tr.layers.forEach((L, i) => {
     const y = H - 10 - (i + 1) * rowH, v = L.out_norm[FL.tok], on = i === FL.layer, past = FL.layer >= 0 && i < FL.layer;
-    svg += `<g class="click" data-layer="${i}" data-kind="measured" data-tip="layer ${i}: output size ${v} (${esc(tr.layer_out_norm_is)})<br>${esc(how)}">
+    svg += `<g class="click" data-layer="${i}" data-kind="measured" data-tip="layer ${i}: ${v === null ? "not recorded for this token (" + esc(tr.null_means || "the trace kept only the last token here") + ")" : "output size " + v + " (" + esc(tr.layer_out_norm_is) + ")"}<br>${esc(how)}">
       <rect x="0" y="${y}" width="${W}" height="${rowH - 2}" rx="3" fill="${on ? "rgba(130,200,232,.25)" : "transparent"}"/>
       <text x="2" y="${y + rowH - 6}" class="tiny">${i}</text>
-      <rect x="22" y="${y + 2}" width="${(110 * v / maxN).toFixed(1)}" height="${rowH - 6}" rx="2" fill="${on ? "var(--glow)" : past ? "var(--s0)" : "var(--faint)"}"/>`;
-    if (L.router) L.router.experts[FL.tok].forEach((e, k) => {
+      <rect x="22" y="${y + 2}" width="${(110 * (v || 0) / maxN).toFixed(1)}" height="${rowH - 6}" rx="2" fill="${on ? "var(--glow)" : past ? "var(--s0)" : "var(--faint)"}"/>`;
+    if (L.router && L.router.experts[FL.tok]) L.router.experts[FL.tok].forEach((e, k) => {
       const w = L.router.weights[FL.tok][k];
       svg += `<rect x="${140 + k * (88 / L.router.experts[FL.tok].length)}" y="${y + 2}" width="${88 / L.router.experts[FL.tok].length - 1.5}" height="${rowH - 6}" rx="1.5" fill="var(--exp)" opacity="${(0.25 + 0.75 * Math.min(1, w * 2)).toFixed(2)}"/>`;
     });
@@ -82,9 +82,9 @@ function drawFollow() {
   const tok = tr.tokens[FL.tok];
   const Lr = FL.layer >= 0 ? tr.layers[FL.layer] : null;
   $("#fl-now").innerHTML = Lr ? `<h3>Layer ${ms(FL.layer, "the layer the trace is at")} · token ${ms(esc(JSON.stringify(tok.piece)), "the model's own tokenizer")}</h3>
-    <div class="kv"><div>output size</div><div>${ms(Lr.out_norm[FL.tok].toPrecision(5), tr.layer_out_norm_is + "; " + how)}</div>
+    <div class="kv"><div>output size</div><div>${Lr.out_norm[FL.tok] === null ? na(tr.null_means || "the trace kept only the last token in this layer") : ms(Lr.out_norm[FL.tok].toPrecision(5), tr.layer_out_norm_is + "; " + how)}</div>
     <div>ran on</div><div>${esc(Lr.ran_on || "")}</div></div>
-    ${Lr.router ? `<h3 style="margin-top:10px">Experts the router picked</h3><table class="facts"><tr><th>expert</th><th class="n">weight</th></tr>
+    ${Lr.router && !Lr.router.experts[FL.tok] ? `<p>Experts the router picked: ${na(tr.null_means || "the trace kept only the last token in this layer")}</p>` : Lr.router ? `<h3 style="margin-top:10px">Experts the router picked</h3><table class="facts"><tr><th>expert</th><th class="n">weight</th></tr>
       ${Lr.router.experts[FL.tok].map((e, k) => `<tr><td><a href="#/layer/${FL.layer}/expert/${e}">${ms(e, "the router's pick, " + how)}</a></td>
       <td class="n">${ms(Lr.router.weights[FL.tok][k].toFixed(4), tr.router_weights_are + "; " + how)}</td></tr>`).join("")}</table>` :
       `<p class="dim">No router in this layer: every word goes through the whole layer.</p>`}` :
