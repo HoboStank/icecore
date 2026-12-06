@@ -204,9 +204,16 @@ def register(app):
     app.route("POST", "/api/live/stop", lambda q, b: runner.stop())
     app.route("GET", "/api/live/status", lambda q, b: runner.status())
 
+    CHAT_MAX_TOKENS = 2048    # a thinking model can spend hundreds of tokens before it answers
+
     def chat(q, b):
-        body = {"messages": b["messages"], "max_tokens": int(b.get("max_tokens", 400)), "temperature": b.get("temperature", 0.7),
+        msgs = [{"role": m["role"], "content": m["content"]} for m in b["messages"]]
+        body = {"messages": msgs, "max_tokens": int(b.get("max_tokens", CHAT_MAX_TOKENS)), "temperature": b.get("temperature", 0.7),
                 "stream": False}
+        if not b.get("think", False):
+            # Models that think before answering (Qwen3 and others) answer straight away. Templates without this
+            # switch ignore it. With think on, llama-server returns the thinking in reasoning_content.
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         t0 = time.time()
         r = runner.call("/v1/chat/completions", body)
         r["icecore_wall_seconds"] = round(time.time() - t0, 3)

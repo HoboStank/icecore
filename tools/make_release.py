@@ -4,6 +4,9 @@
     python tools/make_release.py OUT_DIR --rehearse URL      also write rehearsal start scripts whose helper and
                                                              probe pins point at URL (a local stand-in for the
                                                              GitHub release); the real scripts are not changed
+    python tools/make_release.py OUT_DIR --allow-dev         build from a development version anyway (checks only)
+
+A real release needs the release version (not .dev) in pyproject.toml and helper/icecore/__init__.py.
 
 The archives are the same byte for byte on every build of the same files: sorted names, fixed times, no owner, gzip
 without a time stamp. That way a sha256 published at release time can be checked again from the source.
@@ -117,9 +120,28 @@ def rehearsal_scripts(out_dir, base_url, built):
         print(f"rehearsal script: {out}")
 
 
+def versions():
+    """The version in pyproject.toml and in the helper (the start script prints the helper's)."""
+    import re
+    with open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8") as fh:
+        py = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.M).group(1)
+    with open(os.path.join(ROOT, "helper", "icecore", "__init__.py"), encoding="utf-8") as fh:
+        hp = re.search(r'__version__\s*=\s*"([^"]+)"', fh.read()).group(1)
+    return {"pyproject.toml": py, "helper/icecore/__init__.py": hp}
+
+
 def main(argv):
     if not argv:
         print(__doc__)
+        return 2
+    v = versions()
+    if len(set(v.values())) != 1:
+        print("The version numbers disagree:", v, "- set the same one in both places.")
+        return 2
+    ver = next(iter(v.values()))
+    if ".dev" in ver and "--rehearse" not in argv and "--allow-dev" not in argv:
+        print(f"This is still a development version ({ver}). Before a real release, set the release version (for "
+              "example 1.0.0) in pyproject.toml and helper/icecore/__init__.py. (--allow-dev builds it anyway, for checks.)")
         return 2
     out_dir = os.path.abspath(argv[0])
     os.makedirs(out_dir, exist_ok=True)

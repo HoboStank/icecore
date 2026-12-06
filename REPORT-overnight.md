@@ -89,6 +89,8 @@ M6-1 and M6-2 (a 10-turn chat with live metrics) and M5-2 (the three comparisons
    llama.cpp downloads, with no code folder. Every file passed its sha256 check, and icecore then worked end to end:
    pages, real weights, fit, a trace with the installed probe, a load, a chat and the metrics. The exact steps, once
    Hobo says yes:
+   0. Set the version to `1.0.0` in `pyproject.toml` and `helper/icecore/__init__.py` (it is `1.0.0.dev0` until then,
+      and `make_release.py` refuses to build a real release from a dev version).
    1. Push to the public repo. CI runs the Windows and Linux tests and builds `icecore-probe-linux-x64.tar.gz`.
    2. Run `python tools/build.py`, then `python tools/make_release.py dist`, then make the GitHub release from
       those files and the Linux probe archive.

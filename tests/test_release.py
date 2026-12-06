@@ -40,3 +40,12 @@ def test_rehearsal_scripts_leave_the_real_scripts_alone(tmp_path):
     assert 'set "PIN_APP_URL=http://127.0.0.1:1/icecore-app.tar.gz"' in text
     assert f'set "PIN_APP_SHA={make_release.sha256(built["app"])}"' in text
     assert {n: open(os.path.join(ROOT, n), "rb").read() for n in real} == real
+
+
+def test_versions_agree_and_dev_needs_a_flag(tmp_path):
+    import make_release
+    v = make_release.versions()
+    assert len(set(v.values())) == 1, v
+    if ".dev" in next(iter(v.values())):
+        assert make_release.main([str(tmp_path / "out")]) == 2, "a dev version must not build a real release"
+        assert not (tmp_path / "out").exists()

@@ -13,6 +13,7 @@ VIEWS.live = function () {
   pane.innerHTML = `<h1>Live <span class="dim" style="font-size:15px">${mname()}</span></h1>
     <div class="card"><div id="lv-chat" style="height:48vh;overflow:auto;font-size:14px"></div>
       <div class="row" style="margin-top:8px"><input type="text" id="lv-in" placeholder="Say something to the model…" style="flex:1" disabled>
+      <label class="dim" style="font-size:12.5px;white-space:nowrap" data-tip="Some models (Qwen3, for example) can think out loud before they answer. Ticked, they do, and the thinking is folded under the reply. Unticked, they answer straight away. Models that don't think ignore this."><input type="checkbox" id="lv-think"> let it think first</label>
       <button class="primary" id="lv-send" disabled>Send</button></div></div>
     <div class="card"><h3>Engine</h3><div id="lv-eng"><p class="dim">Checking…</p></div></div>
     <div class="card"><h3>Card and memory, right now</h3><div id="lv-gpu" class="kv"></div></div>`;
@@ -55,7 +56,10 @@ function drawChat() {
     const r = LIVE.replies[i] || {};
     const t = r.timings || {};
     const how = "llama-server's own timings for this reply";
-    return `<div style="margin:6px 0 10px"><b style="color:var(--exp)">Model</b> <span style="white-space:pre-wrap">${esc(m.content)}</span>
+    const note = m.cut ? (m.content ? `<span class="dim"> (cut off: it reached icecore's reply length limit)</span>` :
+      `<span class="dim">(no answer yet: it was still thinking when it reached icecore's reply length limit. Untick "let it think first", or ask something shorter.)</span>`) : "";
+    const think = m.thinking ? `<details class="think" data-nonum><summary>Its thinking</summary><div>${esc(m.thinking)}</div></details>` : "";
+    return `<div style="margin:6px 0 10px"><b style="color:var(--exp)">Model</b> <span style="white-space:pre-wrap" data-nonum>${esc(m.content)}</span>${note}${think}
       <div class="dim" style="font-size:12px">${t.predicted_per_second !== undefined ? `writing ${ms(t.predicted_per_second.toFixed(1) + " tokens/s", how + ": predicted_per_second (" + t.predicted_n + " tokens in " + (t.predicted_ms / 1000).toFixed(2) + " s)")} ·
         reading ${ms(t.prompt_per_second.toFixed(1) + " tokens/s", how + ": prompt_per_second (" + t.prompt_n + " tokens)")} ·
         ${ms(fmt(t.predicted_n) + " tokens", how + ": predicted_n")}` : ""}</div></div>`;
@@ -69,9 +73,12 @@ function send() {
   LIVE.msgs.push({ role: "user", content: v });
   drawChat();
   $("#lv-send").disabled = true;
-  API.post("/api/live/chat", { messages: LIVE.msgs }).then(r => {
-    const msg = r.choices[0].message;
-    LIVE.msgs.push({ role: "assistant", content: (msg.content || "").trim() });
+  const think = !!($("#lv-think") && $("#lv-think").checked);
+  API.post("/api/live/chat", { messages: LIVE.msgs.map(m => ({ role: m.role, content: m.content })), think }).then(r => {
+    const ch = r.choices[0], msg = ch.message;
+    // llama-server puts a thinking model's thinking in reasoning_content and the answer in content
+    LIVE.msgs.push({ role: "assistant", content: (msg.content || "").trim(), thinking: (msg.reasoning_content || "").trim(),
+      cut: ch.finish_reason === "length" });
     LIVE.replies[LIVE.msgs.length - 1] = r;
     drawChat();
   }).catch(e => { LIVE.msgs.push({ role: "assistant", content: "(error: " + e.message + ")" }); drawChat(); })
