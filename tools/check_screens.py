@@ -40,6 +40,7 @@ def audit(browser, base, size):
 
 def main(out_dir, targets):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    out_dir = os.path.abspath(out_dir)  # the browser writes screenshots relative to its own folder otherwise
     browser = find_browser()
     page = "file:///" + os.path.join(ROOT, "web", "dist", "index.html").replace("\\", "/").lstrip("/")
     runs = [("built-in example", page + "?x=1#/model", "demo")]
@@ -63,7 +64,7 @@ def main(out_dir, targets):
                   + "".join(f"\n    {f['route']}: {', '.join(f['over'])}" for f in over)
                   + "".join(f"\n    {json.dumps(p, ensure_ascii=False)}" for p in res["problems"][:10]))
             report.append({"run": label, "model": res["model"], "size": size, "fit": res["fit"], "problems": res["problems"]})
-            if tag != "demo" or True:
+            if True:
                 shots = os.path.join(out_dir, "screens", f"{size[0]}x{size[1]}", tag)
                 os.makedirs(shots, exist_ok=True)
                 routes = [f["route"] for f in res["fit"]]
@@ -80,8 +81,6 @@ def main(out_dir, targets):
                     else:
                         r = "#/" + s.replace("{L}", L).replace("{P}", part.split("/")[-1] if "/part/" in part else "ffn")
                     name = r[2:].replace("/", "_") or "home"
-                    if tag == "demo" and r in ("#/start", "#/follow", "#/live", "#/project"):
-                        pass
                     run(browser, url.split("#")[0] + r, size, [f"--screenshot={os.path.join(shots, name + '.png')}"], timeout=120)
     with open(os.path.join(out_dir, "screens.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
