@@ -1,0 +1,28 @@
+# Changelog
+
+What changed in each release. Newest first. Version numbers follow [Semantic Versioning](https://semver.org): `1.0.1`
+fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something in a way that could break things.
+
+## [Unreleased]
+
+Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
+
+## [1.0.0] - not released yet
+
+The first release, for Windows and Linux.
+
+### Added
+
+- Start scripts for Windows (`icecore-windows.bat`) and Linux (`icecore-linux.sh`). The first run downloads uv,
+  the icecore helper and the official llama.cpp build b13019 (CUDA, Vulkan or CPU), checks each against its sha256,
+  and makes a desktop shortcut once.
+- 7 pages: Start, Explore (model > layer > part > expert > neuron), Follow one word, How it's stored, Your project,
+  Live and Quiz.
+- Plain English explanations for Llama, Qwen 2 / 2.5 / 3, the Qwen 3 mixture of experts, Gemma 3, Phi and Qwen4. Any
+  other GGUF opens with every table shown.
+- Real weights decoded from F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, MXFP4,
+  IQ4_NL, IQ4_XS and TQ2_0.
+- Every number marked as read from your file, measured on your PC or worked out, with its source on hover.
+- Live: chat through llama.cpp's own server, with a "let it think first" switch for models that think before they
+  answer.
+- icecore's own font (Icecore Facet) and icon.

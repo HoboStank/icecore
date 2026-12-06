@@ -34,6 +34,12 @@ Every number on a page is read from the model file, measured on the PC, or worke
 
 So no made-up or example values, no random numbers, no "about" guesses on screen. The build checks this and fails if it finds one. The page code shows how to mark a number: `rd()` for read, `ms()` for measured, `wk()` for worked out and `na()` for not available.
 
+### From pull request to release
+
+- `main` is where work happens. Every change, mine too, goes in through a pull request, the tests have to pass, and I review it before it's merged.
+- Add a line for your change under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+- `main` isnt what people download. A release is a tagged snapshot (`v1.0.0`, `v1.0.1`...) with its own start scripts, and every file those scripts download is pinned by its sha256, so a release never changes after it's out. Your change reaches everyone in the next release.
+
 ### Where things are
 
 - `helper/`: the local helper. It reads GGUF files, the machine and llama.cpp's tools, and serves the pages and a JSON API on 127.0.0.1
@@ -47,4 +53,4 @@ So no made-up or example values, no random numbers, no "about" guesses on screen
 
 Everyone who tests, reports, suggests or fixes something goes in [CONTRIBUTORS.md](CONTRIBUTORS.md), unless you'd rather not be listed.
 
-Be kind in issues and pull requests. Everyone here is learning, including me.
+Be kind in issues and pull requests. Everyone here is learning, including me. The [code of conduct](CODE_OF_CONDUCT.md) is short and worth a read.
