@@ -106,3 +106,13 @@ def test_first_run_refuses_a_download_with_a_wrong_sha256(tmp_path):
     assert not dl.exists() or not [f for f in os.listdir(dl) if f.startswith("uv-")], "the refused file is deleted"
     log = (home / "logs" / "start.log").read_text(encoding="utf-8", errors="replace")
     assert "REFUSED" in log
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows start script")
+def test_missing_cpp_runtime_stops_before_any_download(tmp_path):
+    home = tmp_path / "home"
+    rc, out = run_script(["--no-browser"], {"ICECORE_HOME": str(home), "ICECORE_TEST_NO_VCRUNTIME": "1",
+                                            "ICECORE_NO_PAUSE": "1", "ICECORE_NO_BROWSER": "1"})
+    assert rc == 1, out
+    assert "Visual C++ runtime is missing" in out and "https://aka.ms/vc14/vc_redist.x64.exe" in out, out
+    assert not (home / "uv").exists() and not (home / "llama").exists(), "nothing is downloaded first"

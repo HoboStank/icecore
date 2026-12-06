@@ -12,6 +12,8 @@ import threading
 import time
 import urllib.request
 
+from . import winrt
+
 EXE = "llama-server" + (".exe" if sys.platform == "win32" else "")
 FIRST_PORT = 18200          # icecore's servers use 18200-18299; never a port another program owns
 _lock = threading.Lock()
@@ -54,6 +56,7 @@ def start(llama_dir, model_path, args, log_dir, wait=600):
     exe = os.path.join(llama_dir, EXE)
     if not os.path.isfile(exe):
         raise RuntimeError(f"{EXE} is not installed in the llama.cpp folder")
+    winrt.check(llama_dir)
     port = _free_port()
     log = os.path.join(log_dir, "llama-server.log")
     model_path = os.path.abspath(model_path)   # the tools run inside the llama.cpp folder
@@ -72,7 +75,8 @@ def start(llama_dir, model_path, args, log_dir, wait=600):
     t0 = time.time()
     while time.time() - t0 < wait:
         if proc.poll() is not None:
-            raise RuntimeError("llama-server stopped while loading: " + " | ".join(tail(log, 6)))
+            raise RuntimeError(winrt.explain(proc.returncode, llama_dir) or
+                               "llama-server stopped while loading: " + " | ".join(tail(log, 6)))
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                 if json.load(r).get("status") == "ok":

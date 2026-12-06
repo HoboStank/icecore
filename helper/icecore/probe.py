@@ -19,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 
+from . import winrt
+
 EXE_NAME = "icecore-probe.exe" if sys.platform == "win32" else "icecore-probe"
 LIB_NAME = "llama.dll" if sys.platform == "win32" else "libllama.so"
 _REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -68,6 +70,10 @@ def run(args, home=None, llama_dir=None, timeout=1800):
         raise ProbeError("icecore-probe was not found (looked in ICECORE_PROBE, <home>/probe, <home>/llama and "
                          "probe/build)")
     lib = llama_dir or find_llama_dir(home, exe)
+    try:
+        winrt.check(os.path.dirname(exe), lib)
+    except RuntimeError as e:
+        raise ProbeError(str(e)) from None
     env = dict(os.environ)
     cmd = [exe] + [str(a) for a in args]
     if lib:
@@ -92,6 +98,9 @@ def run(args, home=None, llama_dir=None, timeout=1800):
         elif p.stdout.strip():
             text = p.stdout.decode("utf-8", "replace")
     if not text:
+        hint = winrt.explain(p.returncode, os.path.dirname(exe), lib)
+        if hint:
+            raise ProbeError(hint)
         tail = p.stderr.decode("utf-8", "replace").strip()[-600:]
         raise ProbeError("icecore-probe stopped (exit code %d) without an answer%s" %
                          (p.returncode, (": " + tail) if tail else ""))

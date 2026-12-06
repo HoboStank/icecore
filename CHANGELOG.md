@@ -16,6 +16,9 @@ The first release, for Windows and Linux.
 - Start scripts for Windows (`icecore-windows.bat`) and Linux (`icecore-linux.sh`). The first run downloads uv,
   the icecore helper and the official llama.cpp build b13019 (CUDA, Vulkan or CPU), checks each against its sha256,
   and makes a desktop shortcut once.
+- A check for Microsoft's Visual C++ runtime, which llama.cpp needs on Windows: if it's missing, the start script
+  stops before downloading anything, and the helper (Live, Follow one word, the card list) says so, each with
+  Microsoft's link, instead of a bare exit code.
 - 6 pages: Start, Explore (model > layer > part > expert > neuron), Follow one word, How it's stored, Your project
   and Quiz, plus Live on Explore.
 - Plain English explanations for Llama, Qwen 2 / 2.5 / 3, the Qwen 3 mixture of experts, Gemma 3, Phi and Qwen4. Any

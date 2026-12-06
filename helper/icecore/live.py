@@ -22,6 +22,7 @@ import time
 import uuid
 
 from . import probe as probe_mod
+from . import winrt
 
 CTX = 8192                    # Live's context: room for a thinking answer; the fit calculator picks the rest
 MAX_DEFAULT = 1024            # new tokens per answer unless the page asks otherwise (a thinking model needs room)
@@ -110,6 +111,10 @@ class Session:
             lib = probe_mod.find_llama_dir(self.home, exe) if not llama_dir or not os.path.isdir(llama_dir) else llama_dir
             if not lib:
                 raise LiveError("llama.cpp's libraries were not found")
+            try:
+                winrt.check(os.path.dirname(exe), lib)
+            except RuntimeError as e:
+                raise LiveError(str(e)) from None
             fit_used = None
             if args is None:
                 from . import fit

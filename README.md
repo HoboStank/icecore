@@ -32,6 +32,10 @@ The first run also puts an icecore shortcut on your desktop (and, on Linux, in y
 from there. Later runs just start it, offline. No admin rights are needed, and nothing else is installed.
 Set `ICECORE_NO_SHORTCUT=1` before the first run if you don't want the shortcut.
 
+**Windows:** llama.cpp needs Microsoft's Visual C++ runtime. Most PCs already have it (games and many apps install
+it). If yours doesn't, the start script stops before downloading anything and gives you Microsoft's link. Install it
+(that installer, from Microsoft, asks for admin rights), then run the script again.
+
 ## "Do you want to run this?"
 
 Windows may warn that `icecore-windows.bat` comes from an unknown publisher. That's because it isn't signed: signing costs

@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 
+from . import winrt
+
 IS_WIN = os.name == "nt"
 
 
@@ -226,12 +228,14 @@ def list_devices(llama_dir, timeout=60):
     exe = server_path(llama_dir)
     if not exe:
         raise RuntimeError(f"no llama-server in {llama_dir}")
+    winrt.check(llama_dir)
     kw = {"creationflags": 0x08000000} if IS_WIN else {}   # CREATE_NO_WINDOW
     r = subprocess.run([exe, "--list-devices"], capture_output=True, text=True, timeout=timeout,
                        cwd=llama_dir, errors="replace", **kw)
     text = (r.stdout or "") + "\n" + (r.stderr or "")
     if r.returncode != 0:
-        raise RuntimeError(f"llama-server --list-devices exited with {r.returncode}")
+        raise RuntimeError(winrt.explain(r.returncode, llama_dir) or
+                           f"llama-server --list-devices exited with {r.returncode}")
     return parse_list_devices(text), "llama-server --list-devices", text
 
 

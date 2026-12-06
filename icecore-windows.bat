@@ -13,6 +13,7 @@ rem               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and 
 rem               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as
 rem                                     having a wrong sha256, to prove it is refused
 rem               ICECORE_NO_PAUSE=1    don't wait for a key after an error
+rem               ICECORE_TEST_NO_VCRUNTIME=1  tests only: act as if Microsoft's C++ runtime were missing
 rem               ICECORE_NO_SHORTCUT=1 don't make the desktop shortcut on the first run
 setlocal EnableExtensions DisableDelayedExpansion
 title icecore
@@ -72,6 +73,20 @@ if not exist "%IC_HOME%\data" mkdir "%IC_HOME%\data"
 >>"%LOG%" echo(===== icecore start script, %DATE% %TIME% =====
 call :say "icecore: everything lives in %IC_HOME%"
 call :say "(the full log is %LOG%)"
+
+rem ---------- Microsoft's Visual C++ runtime ----------
+rem llama.cpp's Windows builds (and icecore-probe) need it, and their zips don't include it. Most PCs have it
+rem (games and many apps install it); a fresh Windows may not. Without it every llama.cpp build would fail its card
+rem check below and icecore would wrongly settle for the CPU build, so look first and say what to get.
+set "VC_MISSING="
+for %%D in (msvcp140.dll vcruntime140.dll vcruntime140_1.dll) do if not exist "%SystemRoot%\System32\%%D" set "VC_MISSING=%%D"
+if "%ICECORE_TEST_NO_VCRUNTIME%"=="1" set "VC_MISSING=msvcp140.dll (TEST: ICECORE_TEST_NO_VCRUNTIME)"
+if defined VC_MISSING (
+  call :say ""
+  call :say "Microsoft's Visual C++ runtime is missing on this PC (%VC_MISSING% was not found), and llama.cpp needs it."
+  set "FAIL_HINT=get it from Microsoft at https://aka.ms/vc14/vc_redist.x64.exe , install it, then start icecore again."
+  goto :failed
+)
 
 rem uv keeps its Python and its cache inside the icecore folder, and never touches the rest of the PC
 set "UV_PYTHON_INSTALL_DIR=%IC_HOME%\python"
