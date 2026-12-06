@@ -111,6 +111,7 @@ def make(home, script, icon=None, desktop=None):
     home, script = os.path.abspath(home), os.path.abspath(script)
     icon = os.path.abspath(icon) if icon and os.path.isfile(icon) else None
     desktop = desktop or desktop_dir()
+    desktop = os.path.abspath(desktop) if desktop else None     # Windows' ShellLink only saves to a full path
     written = []
     if sys.platform == "win32":
         if not desktop:

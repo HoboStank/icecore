@@ -1,9 +1,13 @@
+/* icecore's own font (tools/make_font.py): headings and the wordmark. The build embeds it, so it works offline. */
+@font-face { font-family: "Icecore Facet"; src: url(fonts/icecore-facet.woff2) format("woff2"); font-weight: 100 900;
+  font-style: normal; font-display: block; }
 :root {
   --bg: #0c1924; --bg2: #13283a; --panel: #112434; --line: #24445a; --ink: #e6f3f9; --dim: #93b1c3; --faint: #2f4d62;
   --s0: #82c8e8; --s1: #a99bf0; --s2: #f2c27a; --s3: #f08fae;
   --lin: #5b95e0; --full: #f0a866; --win: #fbe0c0; --exp: #5fd3a0; --shared: #d6de7a; --ple: #b791ee; --out: #ee8fcf; --emb: #62d2c2;
   --warn: #f06a82; --gold: #f2d07a;
   --s0-rgb: 130,200,232; --glow: #a8ecf7;
+  --display: "Icecore Facet", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
 }
 * { box-sizing: border-box; }
@@ -17,8 +21,8 @@ a { color: var(--s0); }
 #topbar { display: flex; align-items: center; gap: 22px; padding: 10px 18px; background: rgba(12,25,36,.92);
   border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
-.brand .logo { color: var(--ink); font-weight: 650; letter-spacing: -.3px; }
-.brand .logo b { color: var(--s0); font-weight: 650; }
+.brand .logo { color: var(--ink); font-family: var(--display); font-size: 18px; font-weight: 600; letter-spacing: 0; }
+.brand .logo b { color: var(--s0); font-weight: 600; }
 .brand .core-mark { display: inline-block; width: 30px; height: 11px; border-radius: 6px; vertical-align: 1px; margin-right: 7px;
   background: linear-gradient(90deg, #25587a 0 18%, var(--glow) 18% 26%, #2c658a 26% 48%, var(--glow) 48% 54%, #1f4a66 54% 78%, var(--glow) 78% 84%, #33739a 84%);
   box-shadow: 0 0 8px rgba(var(--s0-rgb),.45), inset 0 1px 0 rgba(255,255,255,.35); }
@@ -49,8 +53,8 @@ main { flex: 1; display: flex; min-height: 0; }
 .info-tab > h3:first-child { margin-top: 8px; }
 .info-go { flex-shrink: 0; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
 .info-go .btns { margin: 0; }
-#info h2 { margin: 0 0 4px; font-size: 21px; line-height: 1.25; }
-#info h3 { margin: 18px 0 6px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--dim); }
+#info h2 { margin: 0 0 4px; font-family: var(--display); font-size: 21px; font-weight: 600; line-height: 1.25; letter-spacing: .2px; }
+#info h3 { margin: 18px 0 6px; font-family: var(--display); font-size: 12.5px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--dim); }
 #info p { margin: 6px 0; }
 .chip { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 10px; margin-right: 4px;
   background: var(--bg2); color: var(--dim); border: 1px solid var(--line); vertical-align: middle; }
@@ -100,12 +104,13 @@ svg .box { stroke-width: 1.5; }
 
 /* panels inside the stage (html views) */
 .pane { padding: 14px 22px 16px; }
-.pane h1 { margin: 0 0 2px; font-size: 24px; }
+.pane h1 { margin: 0 0 2px; font-family: var(--display); font-size: 24px; font-weight: 600; letter-spacing: .2px; }
 .pane .lead { color: var(--dim); max-width: 1100px; margin: 0 0 10px; }
 .pane-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .pane-cols > div > .card:first-child { margin-top: 0; }
 .pane.split > .btns { margin: 0 0 10px; }
 .card { background: rgba(17,36,52,.85); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
+.card h2, .card h3, .pane h2 { font-family: var(--display); font-weight: 600; letter-spacing: .2px; }
 .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
 input[type=text], textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px; width: 100%; }

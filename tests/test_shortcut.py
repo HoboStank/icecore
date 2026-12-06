@@ -61,3 +61,15 @@ def test_switched_off(tmp_path, monkeypatch):
     desk.mkdir()
     assert shortcut.main(["--home", str(tmp_path), "--script", str(tmp_path / "s"), "--desktop", str(desk)]) == 0
     assert list(desk.iterdir()) == []
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows shortcut")
+def test_relative_folders_still_work(tmp_path, monkeypatch):
+    """Windows' ShellLink refuses to save to a relative path, so make() turns every folder into a full path."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "desk").mkdir()
+    (tmp_path / "home" / "icecore-windows.bat").write_text("x", encoding="ascii")
+    monkeypatch.chdir(tmp_path)
+    icon = os.path.join(os.path.dirname(shortcut.__file__), "icons", "icecore.ico")
+    written = shortcut.make("home", os.path.join("home", "icecore-windows.bat"), icon, "desk")
+    assert written == [str(tmp_path / "desk" / "icecore.lnk")] and os.path.isfile(written[0])

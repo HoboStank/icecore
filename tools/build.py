@@ -5,6 +5,7 @@ Inputs: web/src/template.html, web/src/style.css, web/src/*.js (order below), da
 the header of the stock Qwen4 35B A3B Q4_K_M file, never its weights). After writing, the private-word check
 (M0-2) and the real-numbers check (M7-1) run; the build fails if either finds anything.
 """
+import base64
 import os
 import subprocess
 import sys
@@ -24,10 +25,17 @@ def read(path):
 def main():
     html = read(os.path.join(SRC, "template.html"))
     css = read(os.path.join(SRC, "style.css"))
+    # the font and the tab icon go inside the page as data, so the one file works offline
+    with open(os.path.join(SRC, "fonts", "icecore-facet.woff2"), "rb") as fh:
+        font = "data:font/woff2;base64," + base64.b64encode(fh.read()).decode("ascii")
+    assert "url(fonts/icecore-facet.woff2)" in css
+    css = css.replace("url(fonts/icecore-facet.woff2)", f"url({font})")
+    with open(os.path.join(SRC, "favicon.svg"), "rb") as fh:
+        icon = "data:image/svg+xml;base64," + base64.b64encode(fh.read()).decode("ascii")
     missing = [n for n in JS_ORDER if not os.path.exists(os.path.join(SRC, n))]
     js = "\n".join(f"// ---- {n} ----\n" + read(os.path.join(SRC, n)) for n in JS_ORDER if n not in missing)
     demo = read(DEMO).replace("</", "<\\/")  # safe inside a <script> tag, still valid JSON
-    for key, val in (("/*__CSS__*/", css), ("/*__DEMO__*/", demo), ("/*__JS__*/", js)):
+    for key, val in (("/*__FAVICON__*/", icon), ("/*__CSS__*/", css), ("/*__DEMO__*/", demo), ("/*__JS__*/", js)):
         assert key in html, key
         html = html.replace(key, val)
     out_dir = os.path.join(ROOT, "web", "dist")

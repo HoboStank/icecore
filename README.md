@@ -76,6 +76,8 @@ or ask a question. Each has its own form under **Issues** > **New issue**. To wr
   an audit in a headless browser that fails the build on any number without its kind or any made-up value.
 - `probe/`: `icecore-probe`, a small C++ program on llama.cpp's official libraries that traces a prompt layer by layer.
 - `tools/check_*.py`: the checks behind each pass mark (block maps, weights, quiz, fit and load, screens, offline).
+- `tools/make_font.py` and `tools/make_icons.py`: icecore's own font (Icecore Facet: straight strokes, cut facets, no
+  curves) and its icon, both drawn in code so you can change and rebuild them. The built files are committed.
 - Tests: `uv run --group dev pytest -q`. More in `docs/ARCHITECTURE.md`.
 
 Licence: MIT.

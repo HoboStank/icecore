@@ -41,6 +41,7 @@ So no made-up or example values, no random numbers, no "about" guesses on screen
 - `probe/`: `icecore-probe` (C++), which traces a prompt layer by layer on llama.cpp's own libraries
 - `icecore-windows.bat`, `icecore-linux.sh`: the start scripts. Their download pins come from `pins.json` through `scripts/sync_pins.py`
 - `tools/check_*.py`: the checks behind each release test
+- `tools/make_font.py`, `tools/make_icons.py`: icecore's own font (Icecore Facet) and icon, drawn in code. Rebuild them after a change and commit the files they write
 
 ## Thanks
 
