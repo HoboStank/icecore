@@ -13,8 +13,8 @@ without a time stamp. That way a sha256 published at release time can be checked
 
 What goes in:
   icecore-app.tar.gz             icecore-app/helper/ (no caches), web/dist/, pyproject.toml, pins.json, LICENSE,
-                                 README.md: the same files the start script copies from a checkout
-  icecore-probe-windows-x64.zip  icecore-probe.exe (from probe/build) and LICENSE; it uses llama.cpp's own
+                                 THIRD-PARTY-NOTICES.md, README.md: the same files the start script copies from a checkout
+  icecore-probe-windows-x64.zip  icecore-probe.exe (from probe/build), LICENSE and THIRD-PARTY-NOTICES.md; it uses llama.cpp's own
                                  libraries from the install folder
 The Linux probe archive is built by CI on Linux; this tool says so when it is missing.
 """
@@ -45,7 +45,7 @@ def _app_files():
                     continue
                 full = os.path.join(dp, fn)
                 out.append((os.path.relpath(full, ROOT).replace("\\", "/"), full))
-    for fn in ("pyproject.toml", "pins.json", "LICENSE", "README.md"):
+    for fn in ("pyproject.toml", "pins.json", "LICENSE", "THIRD-PARTY-NOTICES.md", "README.md"):
         out.append((fn, os.path.join(ROOT, fn)))
     return sorted(out)
 
@@ -83,7 +83,8 @@ def build_probe_windows(out_dir):
         return None
     path = os.path.join(out_dir, "icecore-probe-windows-x64.zip")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for name, full in (("icecore-probe.exe", exe), ("LICENSE", os.path.join(ROOT, "LICENSE"))):
+        for name, full in (("icecore-probe.exe", exe), ("LICENSE", os.path.join(ROOT, "LICENSE")),
+                           ("THIRD-PARTY-NOTICES.md", os.path.join(ROOT, "THIRD-PARTY-NOTICES.md"))):
             zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
             zi.compress_type, zi.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
             with open(full, "rb") as fh:

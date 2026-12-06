@@ -80,4 +80,4 @@ or ask a question. Each has its own form under **Issues** > **New issue**. To wr
   curves) and its icon, both drawn in code so you can change and rebuild them. The built files are committed.
 - Tests: `uv run --group dev pytest -q`. More in `docs/ARCHITECTURE.md`.
 
-Licence: MIT.
+Licence: MIT. Other people's work that icecore uses or downloads: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

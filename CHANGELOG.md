@@ -26,3 +26,4 @@ The first release, for Windows and Linux.
 - Live: chat through llama.cpp's own server, with a "let it think first" switch for models that think before they
   answer.
 - icecore's own font (Icecore Facet) and icon.
+- `THIRD-PARTY-NOTICES.md`, with llama.cpp's MIT licence, in the helper and icecore-probe downloads.

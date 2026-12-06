@@ -27,7 +27,7 @@ def test_app_archive_has_the_helper_and_pages_under_one_folder(tmp_path):
         names = [m.name for m in tf.getmembers() if m.isfile()]
     assert all(n.startswith("icecore-app/") for n in names)
     for need in ("icecore-app/helper/icecore/__main__.py", "icecore-app/web/dist/index.html", "icecore-app/LICENSE",
-                 "icecore-app/pins.json"):
+                 "icecore-app/THIRD-PARTY-NOTICES.md", "icecore-app/pins.json"):
         assert need in names
     assert not [n for n in names if "__pycache__" in n or n.endswith(".pyc")]
 
@@ -49,3 +49,26 @@ def test_versions_agree_and_dev_needs_a_flag(tmp_path):
     if ".dev" in next(iter(v.values())):
         assert make_release.main([str(tmp_path / "out")]) == 2, "a dev version must not build a real release"
         assert not (tmp_path / "out").exists()
+
+
+def test_third_party_notices_carry_llama_cpp_licence_for_the_pinned_build():
+    """icecore-probe is compiled against llama.cpp's headers, so its licence ships with every archive."""
+    import json
+    with open(os.path.join(make_release.ROOT, "THIRD-PARTY-NOTICES.md"), encoding="utf-8") as fh:
+        text = fh.read()
+    with open(os.path.join(make_release.ROOT, "pins.json"), encoding="utf-8") as fh:
+        build = json.load(fh)["llama.cpp"]["build"]
+    assert f"llama.cpp release {build}" in text, "the notices name the pinned llama.cpp build"
+    assert "Copyright (c) 2023-2026 The ggml authors" in text
+    assert "The above copyright notice and this permission notice shall be included in all" in text
+    with open(os.path.join(make_release.ROOT, ".github", "workflows", "probe.yml"), encoding="utf-8") as fh:
+        assert "LICENSE THIRD-PARTY-NOTICES.md dist/" in fh.read(), "the CI probe archives carry both files"
+
+
+def test_windows_probe_archive_carries_the_notices(tmp_path):
+    import zipfile
+    path = make_release.build_probe_windows(str(tmp_path))
+    if path is None:
+        pytest.skip("icecore-probe.exe is not built here")
+    with zipfile.ZipFile(path) as zf:
+        assert {"icecore-probe.exe", "LICENSE", "THIRD-PARTY-NOTICES.md"} <= set(zf.namelist())

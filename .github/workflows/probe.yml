@@ -88,7 +88,7 @@ jobs:
         run: |
           mkdir -p dist
           if [ -f probe/build/icecore-probe.exe ]; then cp probe/build/icecore-probe.exe dist/; else cp probe/build/icecore-probe dist/; fi
-          cp probe/build/tokenize-check.json dist/
+          cp probe/build/tokenize-check.json LICENSE THIRD-PARTY-NOTICES.md dist/
           printf 'icecore-probe for %s, built against the official llama.cpp %s release libraries (%s, sha256 %s).\nPut it next to those libraries, or run it with --llama-dir.\n' \
             "${{ matrix.name }}" "$LLAMA_TAG" "${{ matrix.asset }}" "${{ matrix.sha256 }}" > dist/BUILD-INFO.txt
           (cd dist && sha256sum * > SHA256SUMS)
