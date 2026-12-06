@@ -105,7 +105,19 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - The right-hand panel (`lxInfo`) shows one layer's picks with their router weights, that layer's experts over the
   answer so far, the next-word chances and the answer's counts. Hovering a plate moves it to that layer. A model
   with no experts says so; its plates still glow.
-- The words play at a steady pace behind the engine; a chip click holds a word, "catch up" jumps to the newest.
+- The words play at a steady pace behind the engine (`LX.pace`, slider steps `PACES`, default 4 a second). The dock's
+  controls: first word, one back, pause / play, one on, catch up, pace, replay. Keys: space, left and right arrows
+  (not while typing in a box). A chip click holds that word.
+- `lxShow(i)` puts word i on screen and calls `lxPaint`, which lights whichever page is open: the whole model
+  (`lxLights` + `lxInfo`), a layer (`lxLayer`: one line with its picks), the layer's expert grid (`lxGrid`: squares
+  carry `data-e`; white = this word, green = earlier words, hover = the words that woke it) or one expert
+  (`lxExpert`: a card with its weight for this word and every word of the answer that woke it). After a page change
+  a `STOPPERS` hook paints the new page.
+- Replays: "replay" plays the answer on screen again. The intro panel lists earlier answers on the same model
+  (`/api/live/answers`); `lxOpenSaved` reads one (`/api/live/answer`) and feeds its lines through the same
+  `lxEvent` as the stream (`live = false`: it never joins the conversation).
+- A short screen: if the Live panel is still too tall at its smallest zoom, `#info.lx-tight` leaves out the engine
+  line and the small expert grid (the plates and the grid page show the same picks).
 - One screen with the dock: its words row is hidden until the first question (CSS `:has(#dk-you:empty)`). If a
   page is still too tall at `FIT.min` zoom, `fitPane` gives the dock the `compact` class (one row) for that page;
   `render` and a resize take it off again.

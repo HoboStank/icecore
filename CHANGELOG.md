@@ -38,3 +38,7 @@ The first release, for Windows and Linux.
   experts its router really picked (this word in white, earlier words in green). The right-hand panel shows a
   layer's picks with their weights, the next-word chances and both measured speeds (Live on and off). Hover a
   layer to see its picks; click a word to hold it.
+- Live goes deeper: a layer's expert grid lights up the experts picked for the word on screen (hover one to see
+  which words of the answer woke it), each expert's page shows its weight for this word and every word that woke
+  it, and each layer's page names its picks. Pause, step a word back or on (or use space and the arrow keys),
+  set the pace, catch up, and replay an answer, including earlier answers kept on your PC.

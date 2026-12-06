@@ -14,7 +14,9 @@ const LX = {
   pace: 4,            // words a second on screen (the engine is far faster; people can't read 180 a second)
   layer: null,        // the layer the right panel shows (the last plate hovered)
   err: "",
+  saved: [],          // earlier answers on this model, kept on disk (/api/live/answers), newest first
 };
+const PACES = [1, 2, 3, 4, 6, 10, 20];   // the pace slider's steps, words a second (default 4)
 const LX_EXPLORE = new Set(["model", "layer", "part", "expert", "neuron"]);
 // on, and running the model this page has open (while the page switches models, the old answer must not be drawn
 // on the new model's layers)
@@ -44,13 +46,23 @@ function lxBar() {
     : LX.err ? `<span class="err">${esc(LX.err)}</span>` : lxSpeeds();
   const writing = LX.ans && !LX.ans.done && !LX.ans.error;
   $("#dk-send").disabled = $("#dk-in").disabled = !lxOn() || !!writing;
-  const f = $("#dk-follow"), a = LX.ans;
-  f.hidden = !a || !a.steps.length || (!LX.hold && LX.cur >= a.steps.length - 1);
-  f.textContent = LX.hold ? "▶ play on" : "catch up ⏭";
-  f.dataset.tip = LX.hold ? "Carry on from this word at the normal pace." :
-    `Jump to the newest word. The words play at ${LX.pace} a second so you can follow them; the model writes much faster.`;
-  f.dataset.nonum = "label";
+  // pause, step, pace, replay: only once there are words to move through
+  const a = LX.ans, ctl = $("#dk-ctl");
+  ctl.hidden = !a || !a.steps.length;
+  if (ctl.hidden) return;
+  const last = a.steps.length - 1, playing = lxPlaying(), ended = LX.cur >= last && !!(a.done || a.error);
+  const p = $("#dk-play");
+  p.textContent = playing ? "⏸ pause" : "▶ play";
+  p.setAttribute("aria-label", playing ? "Pause" : "Play");
+  p.dataset.tip = playing ? "Pause on this word (space key)" : ended ? "Play this answer again from its first word (space key)"
+    : "Play on from this word (space key)";
+  $("#dk-first").disabled = $("#dk-prev").disabled = LX.cur <= 0;
+  $("#dk-next").disabled = $("#dk-last").disabled = LX.cur >= last;
+  $("#dk-pace-n").textContent = LX.pace + "/s";
+  $("#dk-pace").value = Math.max(0, PACES.indexOf(LX.pace));
+  $("#dk-replay").disabled = !(a.done || a.error);
 }
+const lxPlaying = () => !LX.hold && !!LX.timer;
 
 function lxSpeeds() {
   const sp = LX.state && LX.state.speeds;
@@ -79,6 +91,7 @@ async function lxSwitch(on) {
       const job = await API.post("/api/live/on", { id: STATE.modelId });
       await pollJob(job, () => API.get("/api/live/state").then(s => { LX.state = s; lxBar(); }).catch(() => {}));
       LX.msgs = []; LX.ans = null; LX.cur = -1;
+      lxLoadSaved();
     } else {
       await API.post("/api/live/off");
     }
@@ -96,7 +109,29 @@ async function lxBoot() {
   if (LX.state && LX.state.on && LX.state.model) {    // Live was left on: open the model it runs
     const m = ((STATE.models && STATE.models.models) || []).find(x => x.path === LX.state.model.path);
     if (m && m.id !== STATE.modelId) await openModel(m.id);
+    lxLoadSaved();
   }
+}
+
+// earlier answers on the model Live runs (kept in icecore's own folder), to play again
+async function lxLoadSaved() {
+  const r = await API.get("/api/live/answers").catch(() => null);
+  const path = LX.state && LX.state.model && LX.state.model.path;
+  LX.saved = ((r && r.answers) || []).filter(x => x.model && x.model.path === path && x.state === "done").slice(0, 4);
+  if (CURRENT_ROUTE && CURRENT_ROUTE.view === "model" && (CURRENT_ROUTE.sel || "model") === "model" && lxOn()
+      && (!LX.ans || LX.cur < 0)) lxInfo();
+}
+async function lxOpenSaved(id) {
+  if (LX.ans && !LX.ans.done && !LX.ans.error) return;   // never while the model is writing
+  let r;
+  try { r = await API.get("/api/live/answer?id=" + encodeURIComponent(id)); }
+  catch (e) { LX.err = "That answer could not be read: " + e.message; lxBar(); return; }
+  const a = { id, question: r.meta.question || "", steps: [], inThink: false, done: null, error: null, saved: r.meta.started };
+  LX.ans = a; LX.cur = -1; LX.hold = false; LX.err = "";
+  $("#dk-chips").innerHTML = "";
+  $("#dk-you").innerHTML = `<b>Replay</b> · <b>You:</b> <span data-nonum="label">${esc(a.question)}</span> <b>Model:</b>`;
+  r.events.forEach(ev => lxEvent(ev, a, false));
+  lxStart(); lxBar();
 }
 
 // ---- asking, and the stream of words ----
@@ -128,14 +163,54 @@ async function lxSend() {
 }
 $("#dk-send").addEventListener("click", lxSend);
 $("#dk-in").addEventListener("keydown", e => { if (e.key === "Enter") lxSend(); });
-$("#dk-follow").addEventListener("click", () => {
-  if (LX.hold) LX.hold = false;
-  else if (LX.ans && LX.ans.steps.length) lxShow(LX.ans.steps.length - 1);
+// ---- pause, step, pace, replay ----
+function lxGo(i) {   // stop on word i
+  const a = LX.ans;
+  if (!a || !a.steps.length) return;
+  LX.hold = true; lxStop();
+  lxShow(Math.max(0, Math.min(i, a.steps.length - 1)));
+  lxBar();
+}
+function lxPlayPause() {
+  const a = LX.ans;
+  if (!a || !a.steps.length) return;
+  if (lxPlaying()) { LX.hold = true; lxStop(); }
+  else if (LX.cur >= a.steps.length - 1 && (a.done || a.error)) return lxReplay();
+  else { LX.hold = false; lxStart(); }
+  lxBar();
+}
+function lxReplay() {   // the same answer again, from its first word
+  if (!LX.ans || !LX.ans.steps.length) return;
+  LX.hold = false; LX.cur = -1;
+  $$("#dk-chips .dk-chip").forEach(c => c.classList.remove("seen", "cur"));
   lxStart(); lxBar();
+}
+$("#dk-first").addEventListener("click", () => lxGo(0));
+$("#dk-prev").addEventListener("click", () => lxGo(LX.cur - 1));
+$("#dk-next").addEventListener("click", () => lxGo(LX.cur + 1));
+$("#dk-last").addEventListener("click", () => {
+  if (!LX.ans || !LX.ans.steps.length) return;
+  LX.hold = false; lxShow(LX.ans.steps.length - 1); lxStart(); lxBar();
+});
+$("#dk-play").addEventListener("click", lxPlayPause);
+$("#dk-replay").addEventListener("click", lxReplay);
+$("#dk-pace").addEventListener("input", e => {
+  LX.pace = PACES[+e.target.value] || 4;
+  if (LX.timer) { clearInterval(LX.timer); LX.timer = setInterval(lxTick, 1000 / LX.pace); }
+  lxBar();
+});
+// keys, while the dock shows an answer (not while typing in a box): space pauses or plays, arrows step. Space on a
+// focused button is that button's own click, so it is left alone there.
+document.addEventListener("keydown", e => {
+  const t = e.target instanceof Element ? e.target : document.body;
+  if (t.matches("input, textarea, select") || $("#dock").hidden || !LX.ans || !LX.ans.steps.length) return;
+  if (e.key === " " && !t.matches("button")) { e.preventDefault(); lxPlayPause(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); lxGo(LX.cur - 1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); lxGo(LX.cur + 1); }
 });
 
-function lxEvent(ev) {
-  const a = LX.ans;
+// one line of the stream (or of a kept answer, for a replay: live = false)
+function lxEvent(ev, a = LX.ans, live = true) {
   if (ev.event === "step" && ev.phase === "write") {
     const piece = ev.token.piece;
     let think = a.inThink, tag = false;
@@ -146,14 +221,17 @@ function lxEvent(ev) {
     lxChip(a.steps.length - 1);
   } else if (ev.event === "done") {
     a.done = ev;
-    const text = ev.text.includes("</think>") ? ev.text.split("</think>").pop().trim() : ev.text.trim();
-    LX.msgs.push({ role: "assistant", content: text });
-    API.get("/api/live/state").then(s => { LX.state = s; lxBar(); }).catch(() => {});
+    if (live) {
+      const text = ev.text.includes("</think>") ? ev.text.split("</think>").pop().trim() : ev.text.trim();
+      LX.msgs.push({ role: "assistant", content: text });
+      API.get("/api/live/state").then(s => { LX.state = s; lxBar(); }).catch(() => {});
+      lxLoadSaved();
+    }
   } else if (ev.event === "error") {
     a.error = ev.error;
-    LX.msgs.pop();   // the question had no answer: leave it out of the conversation
+    if (live) LX.msgs.pop();   // the question had no answer: leave it out of the conversation
   }
-  lxBar();
+  if (live) lxBar();
 }
 
 // a next-word candidate as text: a piece that is only part of a character (piece_hex) can't be shown on its own
@@ -203,11 +281,97 @@ function lxShow(i) {
   });
   const cc = $(`#dk-chips .dk-chip[data-i="${i}"]`);
   if (cc) cc.scrollIntoView({ block: "nearest", inline: "nearest" });
-  if (CURRENT_ROUTE && CURRENT_ROUTE.view === "model") {
-    lxLights(climb);
-    if ((CURRENT_ROUTE.sel || "model") === "model") lxInfo();
-  }
+  lxPaint(climb);
   lxBar();
+}
+
+// the page on screen shows the word on screen: the whole model, a layer, its expert grid, or one expert
+function lxPaint(climb) {
+  const r = CURRENT_ROUTE;
+  if (!r || !lxOn()) return;
+  if (r.view === "model") { lxLights(climb); if ((r.sel || "model") === "model") lxInfo(); }
+  else if (r.view === "part" && r.part === "experts" && M.moe) lxGrid(r.il);
+  else if (r.view === "expert") lxExpert(r.il, r.expert);
+  else if (r.view === "layer") lxLayer(r.il);
+}
+const lxNow = () => (LX.ans && LX.cur >= 0 && LX.ans.steps[LX.cur]) || null;
+const lxWord = s => `<span data-nonum="label">“${esc(chipText(s))}”</span>`;
+
+// a layer's expert grid: white = picked for this word, green = picked for earlier words (brighter: more of them)
+function lxGrid(il) {
+  const svg = $("#stage svg");
+  if (!svg || !$("[data-e]", svg)) return;
+  const a = LX.ans, s = lxNow();
+  svg.classList.toggle("lxg", !!s);
+  const per = s ? (lxWoken(LX.cur)[il] || new Map()) : new Map();
+  const ex = (s && s.experts && s.experts[il]) || [], wt = (s && s.weights && s.weights[il]) || [];
+  $$("[data-e]", svg).forEach(g => {
+    const e = +g.dataset.e, ks = per.get(e) || [], k = ex.indexOf(e);
+    g.classList.toggle("lx-now", k >= 0);
+    g.classList.toggle("lx-before", k < 0 && ks.length > 0);
+    if (ks.length) g.style.setProperty("--lxo", Math.min(1, 0.3 + 0.12 * ks.length).toFixed(2));
+    else g.style.removeProperty("--lxo");
+    const words = ks.slice(-8).map(j => "“" + esc(chipText(a.steps[j])) + "”").join(" ");
+    g.dataset.tip = `<b>Expert ${e} of layer ${il}</b>` + (s ? (k >= 0
+      ? `<br>picked for “${esc(chipText(s))}”, router weight ${(wt[k] * 100).toFixed(0)}% (measured on this PC)`
+      : `<br>not picked for “${esc(chipText(s))}”`) +
+      `<br>${ks.length ? `woke for ${ks.length} word${ks.length > 1 ? "s" : ""} of this answer so far: ${words}${ks.length > 8 ? " …" : ""}`
+        : "not woken yet in this answer"}` : "") + "<br>click to open";
+  });
+  const old = $("#lx-gridline", svg);
+  if (old) old.remove();
+  if (!s) return TL(svg, { id: "lx-gridline", x: 30, y: 100, class: "sub", style: "fill:var(--glow)",
+    text: "Live is on: ask the model something below and the experts it picks light up here." });
+  T(svg, { id: "lx-gridline", x: 30, y: 100, class: "sub", style: "fill:var(--glow)",
+    text: `Live, “${chipText(s)}”: this layer's router picked ${ex.length} of ${M.moe.nExpert} experts (white); green: earlier words of this answer` },
+  "measured", lxHow());
+}
+
+// one expert's page: is it picked for this word, and which words of the answer woke it
+function lxExpert(il, e) {
+  const pane = $("#stage .pane");
+  if (!pane) return;
+  let card = $("#lx-expert");
+  if (!card) {
+    card = document.createElement("div");
+    card.id = "lx-expert"; card.className = "card lx-xcard";
+    const lead = $(".lead", pane);
+    if (lead) lead.after(card); else pane.prepend(card);
+  }
+  const a = LX.ans, s = lxNow();
+  if (!s) {
+    card.innerHTML = `<h3>Live</h3><p class="dim">Ask the model something below: this card shows the words that wake this expert up.</p>`;
+    return;
+  }
+  const ks = (lxWoken(LX.cur)[il] || new Map()).get(e) || [];
+  const ex = (s.experts && s.experts[il]) || [], wt = (s.weights && s.weights[il]) || [], k = ex.indexOf(e);
+  const now = k >= 0
+    ? `<b>Picked</b> for ${lxWord(s)}, with router weight ${ms((wt[k] * 100).toFixed(0) + "%", "this expert's router weight for this word: " + wt[k] + "; " + lxHow())}.`
+    : ex.length ? `Not picked for ${lxWord(s)}: this layer's router chose experts ${ms(ex.join(", "), lxHow())}.`
+      : `No picks read for ${lxWord(s)} on this layer.`;
+  const chips = ks.slice(-40).map(j => `<span class="dk-chip seen${j === LX.cur ? " cur" : ""}${a.steps[j].think ? " think" : ""}"
+    data-i="${j}" data-nonum="label" data-tip="click: show this word">${esc(chipText(a.steps[j]))}</span>`).join("");
+  card.innerHTML = `<h3>Live: <span data-nonum="label">expert ${e}</span> in this answer</h3><p>${now}</p>
+    <p>${ks.length ? `Woke for ${wk(fmt(ks.length), "words of this answer that picked this expert, counted")} of the
+      ${wk(fmt(LX.cur + 1), "words shown so far, counted")} words so far${ks.length > 40 ? " (the last 40 below)" : ""}:`
+      : "No word of this answer has woken it so far."}</p>${ks.length ? `<div class="lx-words">${chips}</div>` : ""}`;
+  $$(".dk-chip", card).forEach(c => c.addEventListener("click", () => lxGo(+c.dataset.i)));
+}
+
+// inside one layer: one line with this word's picks here
+function lxLayer(il) {
+  const svg = $("#stage svg");
+  if (!svg) return;
+  const old = $("#lx-layerline", svg);
+  if (old) old.remove();
+  const s = lxNow(), L = M.layers[il];
+  const at = { id: "lx-layerline", x: 30, y: 104, class: "sub", style: "fill:var(--glow)" };
+  if (!s) return TL(svg, Object.assign(at, { text: "Live is on: ask the model something below and this layer's picks show here." }));
+  const ex = s.experts && s.experts[il];
+  if (L.ffn !== "experts" || !ex) return TL(svg, Object.assign(at, { text: `Live, “${chipText(s)}”: passes through this layer` +
+    (L.ffn === "experts" ? " (no picks read here for this word)" : " (no experts here: every word uses the same block)") }));
+  T(svg, Object.assign(at, { text: `Live, “${chipText(s)}”: this layer's router picked experts ${ex.join(", ")}. Open the experts to see them.` }),
+    "measured", lxHow());
 }
 
 // which experts each layer used, this word and the words before it: per layer, expert -> [word indices]
@@ -311,7 +475,8 @@ function lxInfo() {
   const nExp = em.n_expert || 0;
   const expLayers = M.layers.filter(L => L.ffn === "experts").map(L => L.il);
   const where = (eng.devices || []).filter(dv => dv.type !== "cpu").map(dv => dv.description || dv.name)[0];
-  const engine = `<div class="lx-sub">running in icecore-probe on llama.cpp ${nm(esc((eng.probe && eng.probe.llama_build) || ""), "llama.cpp's build number")}` +
+  $("#info").classList.remove("lx-tight");
+  const engine = `<div class="lx-sub lx-eng">running in icecore-probe on llama.cpp ${nm(esc((eng.probe && eng.probe.llama_build) || ""), "llama.cpp's build number")}` +
     `${where ? ", on " + nm(esc(where), "the card llama.cpp reported") : ", on the CPU"} · ${nm("this run's picks", "")}` +
     ` <span class="dk-why" data-nonum="label" data-tip="${esc("<b>Did you know?</b><br>How words are fed to the engine changes some picks: read all at once or one at a time, about 1 pick in 5 can differ, because two experts are often almost tied and the card adds numbers up in a different order. Both are real. A replay shows exactly this run's picks.")}">did you know?</span></div>`;
   if (!a || LX.cur < 0) {
@@ -322,7 +487,12 @@ function lxInfo() {
       <span class="lx-key before"></span> earlier words of the answer.</p>
       ${nExp ? `<p class="dim">Hover a layer to see its picks here. Click it to open it, as in Explore.</p>` :
         `<p class="dim">This model has no experts, so there are no picks to show: every word goes through every layer's same
-        block. The layers still light up as each word passes them.</p>`}`;
+        block. The layers still light up as each word passes them.</p>`}
+      ${LX.saved.length ? `<div class="lx-card"><div class="lx-h">Earlier answers on this model</div>
+        ${LX.saved.map(x => `<div class="lx-saved"><span data-nonum="label" title="${esc(x.question)}">${esc(x.question)}</span>
+          <button class="lx-open" data-id="${esc(x.id)}" data-tip="Play this answer again, word by word, with this run's picks">↻ replay</button></div>`).join("")}
+        <div class="lx-sub">Kept in icecore's own folder, with the picks of the run that wrote them.</div></div>` : ""}`;
+    $$("#info .lx-open").forEach(b => b.addEventListener("click", () => lxOpenSaved(b.dataset.id)));
     return;
   }
   const s = a.steps[LX.cur], per = lxWoken(LX.cur);
@@ -338,7 +508,7 @@ function lxInfo() {
       <table class="lx-bars">${ex.map((e, k) => `<tr><td data-nonum="label">expert ${e}</td>
         <td><div class="bar"><span style="width:${(wt[k] / top * 100).toFixed(1)}%;background:var(--exp)"></span></div></td>
         <td class="n">${ms((wt[k] * 100).toFixed(0) + "%", "this expert's router weight for this word: " + wt[k] + "; " + how)}</td></tr>`).join("")}</table>
-      <div class="lx-h">Layer <span data-nonum="label">${il}</span>'s experts, this answer so far</div>
+      <div class="lx-mini"><div class="lx-h">Layer <span data-nonum="label">${il}</span>'s experts, this answer so far</div>
       <div class="lx-grid" style="grid-template-columns:repeat(${Math.min(32, nExp)}, 1fr)">${Array.from({ length: nExp }, (_, e) => {
         const ks = per[il].get(e) || [], now = ex.includes(e);
         const cls = now ? "now" : ks.length ? "before" : "";
@@ -346,7 +516,7 @@ function lxInfo() {
         return `<i class="${cls}" style="${!now && ks.length ? `opacity:${Math.min(1, 0.35 + 0.15 * ks.length).toFixed(2)}` : ""}"
           data-tip="<b>expert ${e}</b><br>${ks.length ? `woke for ${ks.length} word${ks.length > 1 ? "s" : ""} so far: ${esc(words)}${ks.length > 6 ? " …" : ""}` : "not woken yet in this answer"}"></i>`;
       }).join("")}</div>
-      <div class="lx-sub"><span class="lx-key now"></span> this word <span class="lx-key before"></span> earlier words (brighter: more of them) · hover one</div></div>`;
+      <div class="lx-sub"><span class="lx-key now"></span> this word <span class="lx-key before"></span> earlier words (brighter: more of them) · hover one</div></div></div>`;
   } else if (!nExp) {
     layerHtml = `<div class="lx-card"><div class="lx-sub">This model has no experts: every word goes through every layer's same block,
       so there are no picks to show. The layers light up as the word passes them.</div></div>`;
@@ -370,6 +540,15 @@ function lxInfo() {
   $("#info").innerHTML = `<div class="info-head"><div><span class="chip" style="color:var(--exp);border-color:var(--exp)">live</span>${s.think ? `<span class="chip">thinking</span>` : ""}</div>
     <h2>Right now: “${esc(chipText(s))}”</h2>${engine}</div><div class="info-body"><div class="info-tab">${layerHtml}${next}${stats}</div></div>`;
   fitInfo();
+  // a short screen: still too tall at the smallest zoom, so leave out the engine line and the small grid (the plates'
+  // green spots and the layer's expert grid page show the same picks)
+  const body = $("#info .info-body");
+  if (body && body.scrollHeight > body.clientHeight + 1) { $("#info").classList.add("lx-tight"); fitInfo(); }
 }
 
-STOPPERS.push(() => setTimeout(lxBar, 0));   // after every page change: show or hide the dock
+// after every page change: show or hide the dock, and light the new page with the word on screen (the whole model
+// lights itself as it draws: lxDecorate)
+STOPPERS.push(() => setTimeout(() => {
+  lxBar();
+  if (CURRENT_ROUTE && CURRENT_ROUTE.view !== "model") lxPaint(false);
+}, 0));

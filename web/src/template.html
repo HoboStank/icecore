@@ -36,7 +36,16 @@
   <div class="dk-words"><span id="dk-you"></span><div id="dk-chips"></div></div>
   <div class="dk-row">
     <span id="dk-state"></span>
-    <button id="dk-follow" hidden></button>
+    <span class="dk-ctl" id="dk-ctl" data-nonum="label" hidden>
+      <button id="dk-first" aria-label="First word" data-tip="Back to the first word">⏮</button>
+      <button id="dk-prev" aria-label="One word back" data-tip="One word back (left arrow key)">◀ word</button>
+      <button id="dk-play" class="primary" aria-label="Pause"></button>
+      <button id="dk-next" aria-label="One word on" data-tip="One word on (right arrow key)">word ▶</button>
+      <button id="dk-last" aria-label="Catch up" data-tip="Catch up: jump to the newest word">⏭</button>
+      <label class="dk-pace" data-tip="How many words a second the lights move. The model writes far faster; this only sets what you can follow by eye.">pace
+        <input type="range" id="dk-pace" min="0" max="6" step="1" value="3" aria-label="Pace"> <span id="dk-pace-n"></span></label>
+      <button id="dk-replay" data-tip="Play this answer again from its first word">↻ replay</button>
+    </span>
     <label class="dk-think" data-tip="Some models (Qwen3, for example) can think out loud before they answer. Ticked, they do: their thinking words light up the model too, marked as thinking."><input type="checkbox" id="dk-think"> let it think first</label>
     <input type="text" id="dk-in" placeholder="Ask the model something… (it answers here, and Explore lights up as it works)">
     <button class="primary" id="dk-send">Send</button>

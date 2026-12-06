@@ -231,6 +231,24 @@ input[type=range] { accent-color: var(--s0); width: 100%; }
 svg.lx .exp-dot { display: none; }
 svg.lx .plate .top { transition: fill-opacity .15s, stroke .15s; }
 svg.lx .plate.lx-pass .top { transition-delay: var(--lxd, 0ms); fill-opacity: .55; stroke: var(--glow); }
+.dk-ctl { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.dk-ctl button { padding: 4px 8px; min-width: 30px; line-height: 1.1; }
+#dk-replay { margin-left: 4px; white-space: nowrap; }
+.dk-pace { font-size: 12.5px; color: var(--dim); display: flex; align-items: center; gap: 4px; margin-left: 6px; white-space: nowrap; }
+.dk-pace input { width: 74px; accent-color: var(--glow); }
+#dk-pace-n { font-family: var(--mono); min-width: 32px; }
+/* the expert grid (a layer's experts) and the layer and expert pages while Live is on */
+svg.lxg .xcell { fill-opacity: .08; stroke-opacity: .3; transition: fill-opacity .15s; }
+svg.lxg .lx-before .xcell { fill: var(--exp); fill-opacity: var(--lxo, .5); stroke-opacity: .8; }
+svg.lxg .lx-now .xcell { fill: #fff; fill-opacity: 1; stroke: var(--glow); stroke-opacity: 1; filter: drop-shadow(0 0 5px var(--glow)); }
+svg.lxg .lx-now text { fill: #0c1924; font-weight: 700; }
+.lx-xcard h3 { margin: 0 0 4px; }
+.lx-xcard p { margin: 4px 0; font-size: 13.5px; }
+.lx-words { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
+.lx-words .dk-chip { font-size: 12px; }
+.lx-saved { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 3px 0; }
+.lx-saved span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lx-saved button { padding: 2px 8px; font-size: 12px; white-space: nowrap; }
 #lx-spots { pointer-events: none; }
 #lx-spots .lx-now { fill: #fff; }
 #lx-spots .lx-before { fill: var(--exp); }
@@ -247,6 +265,7 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
 .lx-grid i { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--faint); opacity: .55; }
 .lx-grid i.before { background: var(--exp); }
 .lx-grid i.now { background: #fff; opacity: 1; box-shadow: 0 0 5px var(--glow); }
+#info.lx-tight .lx-mini, #info.lx-tight .lx-eng { display: none; }
 .lx-key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: middle; margin: 0 3px 0 6px; }
 .lx-key.now { background: #fff; } .lx-key.before { background: var(--exp); }
 #info .kv { font-size: 12.5px; }
