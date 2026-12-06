@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <img alt="icecore: see inside any AI model while it runs, and fit it to your GPU" src="assets/banner-light.svg">
+</picture>
+
 # icecore
 
 See inside an AI model file on your own PC: every layer, every table, down to one neuron's weights. Follow one word
@@ -12,7 +17,13 @@ It works with GGUF files: the format used by llama.cpp, Ollama and LM Studio. Ll
 mixture of experts), Gemma 3, Phi and Qwen4 come with plain-English explanations. Any other GGUF opens too: every table
 is shown, and the parts icecore can't explain yet say so.
 
-> Status: version 1 in development. Windows and Linux. Mac comes later.
+[![Watch the icecore tutorial (6 min)](docs/screens/video-thumb.jpg)](https://github.com/HoboStank/icecore/releases/download/v1.0.0/icecore-v1-tutorial.mp4)
+
+*The 6 minute tutorial: setting it up from scratch and every page (mp4, 40 MB: click to download it). The voice is
+a clone of mine, made locally on my PC. It still needs a touch-up, so bear with me; the captions are correct.*
+
+> Status: version 1.0.0, the first release. Windows and Linux. Mac comes later. It has been tested on one PC so far, so
+> see "Tested so far" below, and please tell us how it goes on yours.
 
 ## Start it
 
@@ -54,6 +65,27 @@ so you can read it (or ask someone you trust to) and decide for yourself.
 Everything lives in one folder: `%LOCALAPPDATA%\icecore` on Windows, `~/.local/share/icecore` on Linux. Close icecore's
 window, delete that folder and the icecore shortcut on your desktop (on Linux also
 `~/.local/share/applications/icecore.desktop`): that's all. Your model files are never moved or changed.
+
+## Tested so far
+
+icecore is new and has been tested on one PC: Windows 11 with an NVIDIA RTX 5090 (llama.cpp's CUDA build), and
+llama.cpp's CPU-only build on the same PC. Models from 7 families opened, loaded and answered: Llama, Qwen 2 / 2.5,
+Qwen 3, the Qwen 3 mixture of experts, Gemma 3, Phi and Qwen4.
+
+Not tested yet, and what this release is for:
+
+- AMD and Intel cards (icecore uses llama.cpp's Vulkan build for them),
+- older NVIDIA cards and other drivers,
+- a real Linux PC with a graphics card (Linux has only run in GitHub's automatic tests, on the CPU),
+- a fresh Windows without Microsoft's C++ runtime (icecore checks for it and says what to get, but no fresh PC has
+  tried it yet),
+- Live on a card with much less memory than the model needs (llama.cpp's fit calculator picks settings that put
+  part of the model in RAM; slower, but it should work).
+
+**To test it on your card:** go to **Issues > New issue > Tester: my card**. The form has the steps (about 15
+minutes) and is mostly tick boxes. One card, one issue: if your card already has one, add a comment there instead.
+Something broken? Use the **Something is broken** form and add the start log. More ways to help:
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What's inside
 

@@ -7,7 +7,7 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-## [1.0.0] - not released yet
+## [1.0.0] - 2026-12-06
 
 The first release, for Windows and Linux.
 
