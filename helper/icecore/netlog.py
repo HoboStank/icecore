@@ -14,6 +14,7 @@ _LOCK = threading.Lock()
 _PATH = None
 _ORIG_CONNECT = socket.socket.connect
 _ORIG_CONNECT_EX = socket.socket.connect_ex
+_ORIG_GETADDRINFO = socket.getaddrinfo
 _RECENT = []
 
 
@@ -53,12 +54,20 @@ def _connect_ex(self, address):
     return _ORIG_CONNECT_EX(self, address)
 
 
+def _getaddrinfo(host, *a, **k):
+    # a name lookup already tells the network where you're going, so lookups of other computers' names are logged too
+    if host not in (None, "", "127.0.0.1", "localhost", "::1"):
+        record(host, a[0] if a else k.get("port"), why="name lookup: " + _caller())
+    return _ORIG_GETADDRINFO(host, *a, **k)
+
+
 def install(path):
     """Start logging every outgoing connection of this process to `path`."""
     global _PATH
     _PATH = path
     socket.socket.connect = _connect
     socket.socket.connect_ex = _connect_ex
+    socket.getaddrinfo = _getaddrinfo
 
 
 def summary():
