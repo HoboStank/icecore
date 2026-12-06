@@ -1,4 +1,72 @@
-# icecore (dev)
+# icecore
 
-Private development repo for icecore V1: see inside any GGUF model on your own PC, with real numbers only.
-Not released yet.
+See inside an AI model file on your own PC: every layer, every table, down to one neuron's weights. Follow one word
+through the model, see how its numbers are packed, chat with it and watch the card work, and compare your fine-tune with
+the model you started from.
+
+**Real numbers only.** Every number on screen is either *read* from your model file, *measured* on your PC, or *worked
+out* from those (hover it to see the sum). If your PC can't give a number, icecore says "not available on this machine"
+instead of guessing.
+
+It works with GGUF files: the format used by llama.cpp, Ollama and LM Studio. Llama, Qwen 2 / 2.5 / 3 (and the Qwen 3
+mixture of experts), Gemma 3, Phi and Qwen4 come with plain-English explanations. Any other GGUF opens too: every table
+is shown, and the parts icecore can't explain yet say so.
+
+> Status: version 1 in development. Windows and Linux. Mac comes later.
+
+## Start it
+
+1. From the **Releases** page, download the start script for your system: `icecore-windows.bat` or `icecore-linux.sh`.
+2. **Windows:** double-click `icecore-windows.bat`.
+   **Linux:** open a terminal in the folder and run `bash icecore-linux.sh`.
+3. Your browser opens icecore. On the **Start** page, pick one of the models it found, or add a file.
+
+The first run sets everything up in one folder and needs the internet once. It downloads three things, and checks each
+against its published fingerprint (`sha256`) before using it:
+
+- `uv`, which brings its own copy of Python,
+- the icecore helper,
+- the official llama.cpp build for your graphics card: NVIDIA, other cards through Vulkan, or the CPU if there is no card.
+
+Later runs just start it, offline. No admin rights are needed, and nothing is installed anywhere else.
+
+## "Do you want to run this?"
+
+Windows may warn that `icecore-windows.bat` comes from an unknown publisher. That's because it isn't signed: signing costs
+money every year, and icecore is free. The script is short plain text and all of icecore's code is in this repository,
+so you can read it (or ask someone you trust to) and decide for yourself.
+
+## Nothing leaves your PC
+
+- The helper only listens on `127.0.0.1`, so no other computer can reach it, and it refuses web pages from other sites.
+- After the first-run downloads it never goes online. It sends nothing anywhere: no account, no telemetry.
+- It writes every connection it makes (and every name it looks up) to `logs/connections.log` in its folder, and the
+  Start page shows the count.
+
+## Remove it
+
+Everything lives in one folder: `%LOCALAPPDATA%\icecore` on Windows, `~/.local/share/icecore` on Linux. Close icecore's
+window and delete that folder: that's all. Your model files are never moved or changed.
+
+## What's inside
+
+| Page | What it shows |
+|---|---|
+| Start | your machine (measured) and the models on it, and whether each fits, from llama.cpp's own fit calculator |
+| Explore | the whole model, then a layer, a part, an expert, and one neuron's real weights |
+| Follow one word | your words traced through the model on your PC: each layer's output, the experts the router picked, the next-word scores |
+| How it's stored | one real block of your file, decoded byte by byte, with the rounding step of every number |
+| Your project | your file compared with its starting model, table by table; a LoRA adapter's targets |
+| Live | chat through llama.cpp's own server, with its speeds and your card's memory, every second |
+| Quiz | questions built from your model's own file |
+
+## For developers
+
+- `helper/`: the local helper (Python, standard library only), serving the pages and a JSON API on 127.0.0.1.
+- `web/src/`: the pages; `python tools/build.py` builds `web/dist/index.html` and runs the checks: a private-word check, and
+  an audit in a headless browser that fails the build on any number without its kind or any made-up value.
+- `probe/`: `icecore-probe`, a small C++ program on llama.cpp's official libraries that traces a prompt layer by layer.
+- `tools/check_*.py`: the checks behind each pass mark (block maps, weights, quiz, fit and load, screens, offline).
+- Tests: `uv run --group dev pytest -q`. More in `docs/ARCHITECTURE.md`.
+
+Licence: MIT.
