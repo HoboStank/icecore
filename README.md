@@ -64,8 +64,9 @@ window, delete that folder and the icecore shortcut on your desktop (on Linux al
 
 ### Live
 
-Live is a switch at the top of Explore. Switch it on, ask the model something, and watch: each word it writes
-climbs the model, and every layer lights up the experts its router really picked for that word. Pause on any word
+Live is a switch at the top of Explore. Switch it on, ask the model something, and watch: first the words of your
+question, as the model reads them, then each word it writes climbs the model, and every layer lights up the experts
+its router really picked for that word. Pause on any word
 and open a layer, its experts or one expert to see what that word did there. Every answer is kept on your PC, so
 you can replay it word by word later, even with Live off: the ↻ button next to the switch plays it again with the
 picks of the run that wrote it, and nothing is loaded.

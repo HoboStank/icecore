@@ -120,6 +120,13 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - Replays: "replay" plays the answer on screen again. The intro panel lists earlier answers on the same model
   (`/api/live/answers`); `lxOpenSaved` reads one (`/api/live/answer`) and feeds its lines through the same
   `lxEvent` as the stream (`live = false`: it never joins the conversation).
+- The question's words: the probe's `read` lines become steps too (`read: true`), drawn as chips before a "Model:"
+  divider; `read-end` puts the answer's first-word chances on the last of them. `lxReadDone` finds the user's own
+  words (the last place the question's text appears in the read pieces; the rest is the chat template, `tpl`) and
+  starts play at the first of them (`youStart`; replay starts there too). Play waits until the whole question is in
+  (it comes in one burst). Read words have no picks on the last layer (llama.cpp works on it only for the words whose
+  next-word chances it needs: the question's last word): `lxNone` says so. A follow-up question reads only what the
+  engine doesn't already hold (`reused_tokens`), so the read part stays short.
 - Replay with Live off: the top bar's `#live-replays` (only on Explore pages, Live off, and the open model has kept
   answers; just its ↻ up to 1560 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
   runs this model, or `lxReplaying()`: a replay of the open model) gates the lights and the panel; `lxOn()` still

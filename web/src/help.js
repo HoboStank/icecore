@@ -37,8 +37,9 @@ VIEWS.help = function () {
     why: `This version explains <span data-nonum="name">Llama, Qwen 2 / 2.5 / 3 (and the Qwen 3 mixture of experts), Gemma 3, Phi and Qwen4</span>. Any other GGUF opens
       too: every table is shown, and parts icecore can't explain yet say so.`,
     extra: `<h3>Live</h3>
-      <p>Live is a switch at the top of Explore. Switch it on and ask the model something: each word it writes climbs the
-      model, and every layer lights up the experts its router really picked for that word. Pause on a word and open a layer,
+      <p>Live is a switch at the top of Explore. Switch it on and ask the model something: first your question's words, as the
+      model reads them, then each word it writes climbs the model, and every layer lights up the experts its router really
+      picked for that word. Pause on a word and open a layer,
       its experts or one expert to see what that word did there. Every answer is kept on your PC, so you can replay it, even
       with Live off: the ↻ button next to the switch plays it again with that run's picks, and nothing is loaded.</p>
       <p><b>Why is it slower?</b> To show each router's choice, the engine stops at every router, for every word, so icecore can

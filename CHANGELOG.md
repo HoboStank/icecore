@@ -25,7 +25,8 @@ The first release, for Windows and Linux.
 - Every number marked as read from your file, measured on your PC or worked out, with its source on hover.
 - Live: a switch at the top of Explore. Switch it on and ask the model something: as it writes, each word climbs
   the model, every layer glows as the word passes, and each layer lights up the experts its router really picked
-  for that word (white) and for earlier words (green). The same lights show on a layer's expert grid, on each
+  for that word (white) and for earlier words (green). Your question's own words come first, as the model reads
+  them, with their own lights (the chat template's words shown small). The same lights show on a layer's expert grid, on each
   expert's page (with every word that woke it) and on each layer's page. Pause, step a word back or on (space and
   the arrow keys work too), set the pace, catch up, and replay an answer, including earlier answers kept on your
   PC, with Live off too (the ↻ button next to the switch: nothing is loaded, the lights are that run's kept picks). The bar at the bottom shows how fast the model writes on your PC with Live on and with Live off, and why
