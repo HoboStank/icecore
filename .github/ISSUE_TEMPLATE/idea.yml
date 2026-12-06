@@ -1,0 +1,40 @@
+name: Idea or request
+description: Something you'd like icecore to show or do, or a way to make it easier to understand
+labels: ["idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: Plain words are perfect. A sketch or a screenshot of something similar helps too.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What would you learn, see or do with it?
+  - type: dropdown
+    id: page
+    attributes:
+      label: Which part?
+      options:
+        - A new page
+        - Start
+        - Explore
+        - Follow one word
+        - How it's stored
+        - Your project
+        - Live
+        - Quiz
+        - The explanations (wording, help text)
+        - Install / start script
+        - Something else
+  - type: dropdown
+    id: help
+    attributes:
+      label: Want to help build it?
+      options:
+        - No, just the idea
+        - Yes, I can test it
+        - Yes, I can write some of it

@@ -1,0 +1,70 @@
+name: Something is broken
+description: icecore crashed, showed something wrong, or a step didnt work
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. You dont need to know any code to report a bug, just tell us what you saw.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did and what went wrong. Copy any error message you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again?
+      description: The steps, one per line. "I dont know" is fine too.
+      placeholder: |
+        1. Opened icecore
+        2. Picked my model on the Start page
+        3. Clicked Live, then Load
+  - type: dropdown
+    id: page
+    attributes:
+      label: Which part?
+      options:
+        - The start script / first run
+        - Start
+        - Explore
+        - Follow one word
+        - How it's stored
+        - Your project
+        - Live
+        - Quiz
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Your PC
+      description: Windows or Linux, your graphics card and its memory
+      placeholder: Windows 11, RTX 3060 12 GB
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: The model file, if it's about a model
+      placeholder: qwen2.5-0.5b-instruct-q4_k_m.gguf
+  - type: textarea
+    id: log
+    attributes:
+      label: The start log (optional, but it helps a lot)
+      description: |
+        It's `logs/start.log` in icecore's folder (`%LOCALAPPDATA%\icecore` on Windows, `~/.local/share/icecore` on Linux).
+        It shows your user folder's path, so blank out your user name if you like.
+      render: text
+  - type: textarea
+    id: shots
+    attributes:
+      label: Screenshots
+      description: Drag them in here.

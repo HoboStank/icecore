@@ -1,0 +1,46 @@
+name: "Tester: my card"
+description: Tried icecore on your card? Tell us how it went, good or bad
+title: "Tester: "
+labels: ["tester"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is the most useful thing you can do right now. icecore has only been tested on a few PCs, and every card is a bit different.
+        Put your card in the title, for example "Tester: RX 7900 XTX 24 GB".
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and its memory
+      placeholder: RX 7900 XTX 24 GB (or "no card")
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 / Ubuntu 24.04 / ...
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Which llama.cpp build did icecore pick?
+      description: The start script says it near the end, for example "llama.cpp b13019 (vulkan) is ready."
+      placeholder: cuda / vulkan / cpu
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked?
+      options:
+        - label: The first run finished and the browser opened
+        - label: The Start page shows my card and my memory
+        - label: Explore opens my model, down to one neuron
+        - label: Follow one word traced a sentence
+        - label: Live loaded a model and it answered
+        - label: Every page fits my screen without scrolling
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything odd, slow or confusing?
+      description: Numbers that look wrong, a page that's hard to follow, speeds on the Live page. Screenshots help.

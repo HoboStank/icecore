@@ -60,6 +60,12 @@ window and delete that folder: that's all. Your model files are never moved or c
 | Live | chat through llama.cpp's own server, with its speeds and your card's memory, every second |
 | Quiz | questions built from your model's own file |
 
+## Help make it better
+
+Beginner or expert, you can help, and most of it needs no code: test it on your card, report a bug, suggest an idea
+or ask a question. Each has its own form under **Issues** > **New issue**. To write code, see
+[CONTRIBUTING.md](CONTRIBUTING.md). Everyone who helps is listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
 ## For developers
 
 - `helper/`: the local helper (Python, standard library only), serving the pages and a JSON API on 127.0.0.1.
