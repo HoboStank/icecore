@@ -225,6 +225,11 @@ class Session:
                                  "measuring": "Live is still measuring its speed",
                                  "writing": "the model is still writing the last answer"}.get(self.phase,
                                                                                               "Live is not running"))
+            # where it ran and both speeds, so a replay with Live off can still say so (kept in the answer's own file)
+            r = self.ready or {}
+            meta["engine"] = {"probe": r.get("probe"), "devices": r.get("devices"),
+                              "n_expert": (r.get("model") or {}).get("n_expert")}
+            meta["speeds"] = self.speeds
             os.makedirs(self.dir, exist_ok=True)
             run.file = os.path.join(self.dir, aid + ".jsonl")
             run.fh = open(run.file, "w", encoding="utf-8", newline="\n")
@@ -351,7 +356,8 @@ class Session:
                 if self.phase == "writing":
                     self.phase = "ready"
             if run.kind == "answer" and run.file:
-                m = dict(run.meta, state=run.state, events=len(run.events), finished=_now())
+                m = {k: v for k, v in run.meta.items() if k not in ("engine", "speeds")}   # the list stays short
+                m.update(state=run.state, events=len(run.events), finished=_now())
                 if ev["event"] == "done":
                     m.update(reason=ev.get("reason"), text=(ev.get("text") or "")[:300],
                              prompt_tokens=ev.get("prompt_tokens"), read=ev.get("read"), write=ev.get("write"))

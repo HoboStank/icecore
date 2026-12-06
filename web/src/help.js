@@ -39,7 +39,8 @@ VIEWS.help = function () {
     extra: `<h3>Live</h3>
       <p>Live is a switch at the top of Explore. Switch it on and ask the model something: each word it writes climbs the
       model, and every layer lights up the experts its router really picked for that word. Pause on a word and open a layer,
-      its experts or one expert to see what that word did there. Every answer is kept on your PC, so you can replay it.</p>
+      its experts or one expert to see what that word did there. Every answer is kept on your PC, so you can replay it, even
+      with Live off: the ↻ button next to the switch plays it again with that run's picks, and nothing is loaded.</p>
       <p><b>Why is it slower?</b> To show each router's choice, the engine stops at every router, for every word, so icecore can
       read what it picked. A model with experts writes about half as fast; a model without experts barely slows down. The
       answer is word for word the same either way, and the bar at the bottom shows both speeds, measured on your PC.</p>

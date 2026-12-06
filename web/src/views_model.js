@@ -85,7 +85,7 @@ VIEWS.model = function (route) {
 
 let MODEL_GEOM = null;
 function modelInfo(sel) {
-  if (sel === "model" && lxOn()) return lxInfo();
+  if (sel === "model" && lxLit()) return lxInfo();
   if (sel !== "model") {
     const ts = { embed: [M.byName["token_embd.weight"]], output: [M.byName["output.weight"]], output_norm: M.globals.output_norm || [],
       ngram: M.globals.ngram_table || [], global_other: M.globals.global_other || [], rope: M.globals.rope || [] }[sel] || [];

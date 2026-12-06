@@ -28,7 +28,7 @@ The first release, for Windows and Linux.
   for that word (white) and for earlier words (green). The same lights show on a layer's expert grid, on each
   expert's page (with every word that woke it) and on each layer's page. Pause, step a word back or on (space and
   the arrow keys work too), set the pace, catch up, and replay an answer, including earlier answers kept on your
-  PC. The bar at the bottom shows how fast the model writes on your PC with Live on and with Live off, and why
+  PC, with Live off too (the ↻ button next to the switch: nothing is loaded, the lights are that run's kept picks). The bar at the bottom shows how fast the model writes on your PC with Live on and with Live off, and why
   watching costs speed (the answer is word for word the same). Has a "let it think first" switch for models that
   think before they answer. Switching Live off unloads the model.
 - icecore's own font (Icecore Facet) and icon.

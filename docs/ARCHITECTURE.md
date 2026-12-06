@@ -90,7 +90,9 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
   watching the routers (Live on). Each speed is the mean of its two runs (both kept in `runs`), from the probe's
   decode timings, `kind: measured`; `same_answer` says whether all four runs wrote the same words.
 - Answers are kept in `<home>/data/live/<id>.jsonl`: a header line (meta, request), then the probe's lines exactly
-  as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`).
+  as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`). The meta also keeps where it ran
+  (`engine`: the probe's build, its devices, `n_expert`) and both speeds (`speeds`), so a replay with Live off can
+  say so; `index.jsonl` (the list) leaves those two out.
 - If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).
 
 ### Live on Explore (web/src/live_explore.js)
@@ -118,6 +120,12 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - Replays: "replay" plays the answer on screen again. The intro panel lists earlier answers on the same model
   (`/api/live/answers`); `lxOpenSaved` reads one (`/api/live/answer`) and feeds its lines through the same
   `lxEvent` as the stream (`live = false`: it never joins the conversation).
+- Replay with Live off: the top bar's `#live-replays` (only on Explore pages, Live off, and the open model has kept
+  answers; just its ↻ up to 1560 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
+  runs this model, or `lxReplaying()`: a replay of the open model) gates the lights and the panel; `lxOn()` still
+  gates asking. During a replay the dock's question box gives way to `#dk-close`, its line shows that run's own speeds
+  (`lxReplayState`), and the panel says where it ran from the kept meta (`lxEngine`). Nothing calls the engine:
+  `/api/live/answers` and `/api/live/answer` read the files. Switching Live on, or another model, ends the replay.
 - A short screen: if the Live panel is still too tall at its smallest zoom, `#info.lx-tight` leaves out the engine
   line and the small expert grid (the plates and the grid page show the same picks).
 - One screen with the dock: its words row is hidden until the first question (CSS `:has(#dk-you:empty)`). If a

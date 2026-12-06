@@ -202,6 +202,10 @@ input[type=range] { accent-color: var(--s0); width: 100%; }
 #live-switch.on i { background: rgba(95,211,160,.35); }
 #live-switch.on i::after { transform: translateX(16px); background: var(--exp); }
 #live-switch.busy i::after { animation: pulse 1s ease-in-out infinite; }
+#live-replays { padding: 4px 10px; border-radius: 16px; white-space: nowrap; font-size: 13px; }
+#live-replays[hidden] { display: none; }
+#live-replays.on { border-color: var(--exp); color: var(--exp); }
+#dk-close { margin-left: auto; white-space: nowrap; }
 #dock [hidden] { display: none !important; }
 #dock { flex-shrink: 0; border-top: 1px solid var(--line); background: rgba(12,25,36,.96); padding: 6px 18px 8px; }
 .dk-words { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; color: var(--dim); }
@@ -271,4 +275,6 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
   #topbar { gap: 14px; }
   #legend-real .lg-long { display: none; }
   #model-switch { max-width: 170px; }
+  #topbar:has(#live-replays:not([hidden])) { gap: 10px; }   /* room for the replays button (Live off): the bar is */
+  #live-replays .rp-long { display: none; }                   /* full at 1366, so only its symbol shows here */
 }

@@ -21,6 +21,8 @@
   </nav>
   <button id="live-switch" role="switch" aria-checked="false" data-nonum="label"
     data-tip="Live: ask the model something and watch Explore light up with the parts it really uses for every word."><span>Live</span><i></i></button>
+  <button id="live-replays" hidden data-nonum="label" aria-label="Replays"
+    data-tip="Replays: play an earlier Live answer of this model again, with the picks of the run that wrote it. Nothing gets loaded: Live can stay off.">↻<span class="rp-long"> replays</span></button>
   <div id="legend-real" data-nonum="label" data-tip="Every number says where it came from: hover it. If this PC can't give a number, the page says so instead of guessing.">
     <span class="kd k-read"></span>read<span class="lg-long"> from the file</span> <span class="kd k-measured"></span>measured<span class="lg-long"> here</span> <span class="kd k-worked"></span>worked out
   </div>
@@ -48,6 +50,7 @@
     <label class="dk-think" data-tip="Some models (Qwen3, for example) can think out loud before they answer. Ticked, they do: their thinking words light up the model too, marked as thinking."><input type="checkbox" id="dk-think"> let it think first</label>
     <input type="text" id="dk-in" placeholder="Ask the model something… (it answers here, and Explore lights up as it works)">
     <button class="primary" id="dk-send">Send</button>
+    <button id="dk-close" hidden data-tip="Close this replay. Switch Live on to ask the model something new.">✕ close</button>
   </div>
 </footer>
 <div id="tip" role="tooltip"></div>

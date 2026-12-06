@@ -96,7 +96,7 @@ function expertsGrid(route, L, ts) {
   TL(svg, { x: 30, y: 40, class: "lbl", "font-size": 22, text: `The experts of layer ${L.il}` });
   T(svg, { x: 30, y: 62, class: "sub", text: `${nE} experts in ${ts.length} tables · ${fmtBytes(ts.reduce((a, t) => a + t.bytes, 0))}` }, "worked",
     `${M.KN("expert_count")} read from the header; the expert tables' sizes added up`);
-  TL(svg, { x: 30, y: 80, class: "sub", text: lxOn() ? "Every square is one expert. Hover one: which words of the answer woke it. Click to open it."
+  TL(svg, { x: 30, y: 80, class: "sub", text: lxLit() ? "Every square is one expert. Hover one: which words of the answer woke it. Click to open it."
     : "Every square is one expert. Click one to open it. Follow one word or Live shows which ones really wake up." });
   const cols = Math.ceil(Math.sqrt(nE * 1.6)), rows = Math.ceil(nE / cols);
   const cell = Math.min(60, 1000 / cols, 760 / rows);

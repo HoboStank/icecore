@@ -170,6 +170,10 @@ def test_live_on_stream_replay_off_small_model_on_cpu(tmp_path, monkeypatch):
         assert sse(_get(port, f"/api/live/stream?answer={aid}&from=3")[2])[0][2] == events[3]
         listed = json.loads(_get(port, "/api/live/answers")[2])["answers"]
         assert listed[0]["id"] == aid and listed[0]["write"]["tokens"] == len(writes)
+        # where it ran and both speeds are kept with the answer (a replay with Live off shows them), not in the list
+        assert whole["meta"]["engine"]["probe"] == st["engine"]["probe"] and whole["meta"]["engine"]["n_expert"] == 0
+        assert whole["meta"]["engine"]["devices"] == st["engine"]["devices"] and whole["meta"]["speeds"] == sp
+        assert "engine" not in listed[0] and "speeds" not in listed[0]
         fresh = live.Session(str(tmp_path))
         assert fresh.answer(aid)["events"] == events
         assert [ev for _, ev in fresh.follow(aid)] == events
@@ -182,6 +186,11 @@ def test_live_on_stream_replay_off_small_model_on_cpu(tmp_path, monkeypatch):
         assert not alive(pid)
         assert off["state"]["phase"] == "off" and not off["state"]["on"]
         assert _post(port, "/api/live/ask", {"prompt": "hi"})[0] == 409
+        # replay with Live off: the kept answer is still listed and read whole, and nothing starts
+        assert json.loads(_get(port, "/api/live/answers")[2])["answers"][0]["id"] == aid
+        assert json.loads(_get(port, "/api/live/answer?id=" + aid)[2])["events"] == events
+        st = json.loads(_get(port, "/api/live/state")[2])
+        assert st["phase"] == "off" and st["pid"] is None
     finally:
         httpd.app.live.off()
         httpd.shutdown()
