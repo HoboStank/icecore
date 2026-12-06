@@ -27,3 +27,5 @@ The first release, for Windows and Linux.
   answer.
 - icecore's own font (Icecore Facet) and icon.
 - `THIRD-PARTY-NOTICES.md`, with llama.cpp's MIT licence, in the helper and icecore-probe downloads.
+- `icecore-probe live`: keeps a model loaded and streams each token as it is read or written, with every layer's
+  picked experts and router weights and the top next words (the ground work for Live mode on Explore).

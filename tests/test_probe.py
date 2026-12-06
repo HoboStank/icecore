@@ -128,3 +128,56 @@ def test_trace_moe_router_picks():
         assert len(R["experts"]) == n and all(len(e) == 8 for e in R["experts"])
         assert all(len(set(e)) == 8 and all(0 <= x < 128 for x in e) for e in R["experts"])
         assert all(abs(sum(w) - 1.0) < 1e-3 for w in R["weights"])   # qwen3moe normalises the 8 weights
+
+
+def live(model, requests, *extra):
+    """Run `icecore-probe live`, send the requests (then quit), return the events."""
+    import json
+    env = dict(os.environ)
+    env["PATH"] = LIB + os.pathsep + env.get("PATH", "")
+    if sys.platform != "win32":
+        env["LD_LIBRARY_PATH"] = LIB + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    lines = "".join(json.dumps(r) + "\n" for r in list(requests) + [{"quit": True}])
+    p = subprocess.run([EXE, "live", "-m", model, "--llama-dir", LIB] + list(extra), input=lines.encode("utf-8"),
+                       capture_output=True, env=env, timeout=1800)
+    assert p.returncode == 0, p.stdout.decode("utf-8", "replace")[-2000:]
+    return [json.loads(x) for x in p.stdout.decode("utf-8").splitlines() if x.strip()]
+
+
+def test_live_small_model_on_cpu():
+    model = need(SMALL)
+    req = {"prompt": "The capital of France is", "max": 6, "top": 3}
+    ev = live(model, [req, req, {"nothing": 1}, dict(req, prompt="The capital of France is Paris and")], "-ngl", "0")
+    assert ev[0]["event"] == "ready" and ev[0]["settings"]["observe"] == "router"
+    done = [e for e in ev if e["event"] == "done"]
+    assert len(done) == 3 and [e for e in ev if e["event"] == "error"][0]["error"]
+    a, b, c = done
+    assert a["text"] == b["text"] and a["write"]["tokens"] == 6           # greedy: the same answer twice
+    assert a["reused_tokens"] == 0 and b["reused_tokens"] == a["prompt_tokens"] - 1   # the memory is kept
+    assert c["reused_tokens"] >= a["prompt_tokens"] - 1
+    first = ev[1:ev.index(a) + 1]
+    reads = [e for e in first if e.get("phase") == "read"]
+    writes = [e for e in first if e.get("phase") == "write"]
+    assert [e["pos"] for e in reads] == list(range(a["prompt_tokens"]))
+    assert [e["pos"] for e in writes] == list(range(a["prompt_tokens"], a["prompt_tokens"] + 6))
+    assert all("experts" not in e for e in reads + writes)                 # a dense model has no experts
+    end = [e for e in first if e.get("phase") == "read-end"][0]
+    assert end["chosen"]["id"] == writes[0]["token"]["id"] == end["next"][0]["id"]   # greedy takes the top word
+    for w, nxt in zip(writes, writes[1:]):
+        assert w["chosen"]["id"] == nxt["token"]["id"]
+
+
+def test_live_picks_equal_a_trace_of_the_same_text():
+    """L-1: live and trace, both one token per decode, pick the same experts with the same weights."""
+    if not os.environ.get("ICECORE_TEST_MOE"):
+        pytest.skip("set ICECORE_TEST_MOE=1 to load the 18 GB MoE test model")
+    model = need(os.path.join(MODELS, "Qwen3-30B-A3B-Q4_K_M.gguf"))
+    ev = live(model, [{"prompt": "Water", "max": 12}], "-ngl", "99")
+    steps = [e for e in ev if e.get("phase") in ("read", "write")]
+    text = "Water" + [e for e in ev if e["event"] == "done"][0]["text"]
+    d = probe.trace(model, text, ngl=99, top=3, batch=1, ubatch=1, all_outputs=True, check=False)
+    assert [t["id"] for t in d["tokens"]] == [e["token"]["id"] for e in steps]
+    for L in d["layers"]:
+        for e in steps:
+            assert e["experts"][L["layer"]] == L["router"]["experts"][e["pos"]]
+            assert all(abs(x - y) < 1e-3 for x, y in zip(e["weights"][L["layer"]], L["router"]["weights"][e["pos"]]))

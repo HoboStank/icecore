@@ -108,6 +108,50 @@ Output shape:
      "observation_check": {"done", "logits_identical", "max_abs_logit_diff", "what"},
      "timing_ms": {"load", "decode", "note"}}
 
+### `live -m MODEL [-ngl N] [-c 2048] [--observe router[,out]] [--no-callback] [--n-cpu-moe N]`
+Loads the model once, then answers requests one at a time: one JSON object per line on stdin, one JSON event per
+line on stdout (flushed after every line). This is what icecore's Live mode reads from.
+
+A request: `{"messages": [{"role", "content"}...]}` (rendered with `llama_chat_apply_template`) or `{"prompt": str}`
+(used as given), plus `"max"` (new tokens, default 256), `"temp"` (0 = greedy, the default; above 0: top-k 40,
+top-p 0.95, temperature, then `"seed"`, default 1), `"top"` (next-word scores per step, default 5), `"read_picks"`
+(default true: stream the picks of the prompt's tokens too) and `"think"` (default true; false adds the empty
+`<think></think>` block llama-server's Qwen3 template adds for `enable_thinking: false`, when the model has that
+token). `{"quit": true}` ends it.
+
+Events:
+
+    {"event": "ready", "probe", "model": {..., "n_expert", "router_ends_found", "no_rollback"}, "settings", "load_ms"}
+    {"event": "step", "phase": "read",  "pos", "token": {"id", "piece"}, "experts", "weights", ("out_norm")}
+    {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
+    {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
+    {"event": "done", "reason", "text", "prompt_how", "prompt_tokens", "reused_tokens",
+     "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
+    {"event": "error", "error"}
+
+- `experts` / `weights`: one list per layer, as in `trace` (`null` for a dense layer, and for the last layer of a
+  prompt token whose scores were not asked for). A model without experts sends no `experts` key.
+- The prompt is read in pieces of n_ubatch with scores for the last token only, then each new token is one decode,
+  like llama-server. The memory of the tokens a request shares with the last one is kept (`reused_tokens`), except
+  for models whose memory cannot be rolled back.
+- `--observe` defaults to `router` here. `out` (layer output sizes) costs a lot when reading a long prompt (below).
+- `decode_ms` is `llama_decode` plus synchronize only; `wall_ms` also counts scoring the next words, sampling and
+  sending the lines.
+
+What watching costs (RTX 5090, CUDA, b13019, `-c 4096`, greedy, 6 Dec 2026; tokens per second, decode only):
+
+| | Qwen3 30B A3B Q4_K_M writing | reading 1738 tokens | Qwen3 0.6B Q8_0 writing | reading 1738 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| `llama-bench` (tg256, pp1738) | 362 | 13324 | 845 | 49713 |
+| `live --no-callback` | 355 | 12283 | 807 | 41205 |
+| `live` (routers) | 178 | 10379 | 773 | 40726 |
+| `live --observe router,out` | 161 | 1736 | 404 | 6332 |
+
+Writing speeds are the mean of a 256-token and a 210-token (132 for 0.6B) answer. The three `live` settings wrote
+the same answers, token for token, on all six requests. Watching the routers halves writing on the MoE model
+because the callback splits the graph at every layer's router (48 stops per token); a dense model has no routers
+to stop at.
+
 ### `weights -m MODEL -t TENSOR --rows i,j,...`
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
 decoded with `ggml_get_type_traits(type)->to_float` (F32 copied as is). A row is `ne0` values; rows count across
@@ -123,5 +167,12 @@ the other dimensions. Floats are printed with `%.9g`, which gives every float32 
   (relative 1.8e-4), and the first flip per token is almost always the lowest-ranked of the 8 picks (a near-tie).
   So picks are only comparable within one llama.cpp build; the probe states its build in every answer.
   (Run then the way llama-expert-log reads: `--split none --all-outputs --observe router-split,out`.)
+- L-1, `live` against `trace` (Qwen3 30B A3B, CUDA, greedy): a one-token prompt and 30 written tokens, against
+  `trace -b 1 -ub 1 --all-outputs` of the same text (so both runs do one token per decode): 1488 of 1488
+  token-layer cells pick the same 8 experts in the same order, router weights within 5e-5 (live prints 4
+  significant digits). Two `live` runs of the same request are identical. Batching changes the picks, as in M4-1:
+  `trace` of one 31-token text read in one batch and one token per decode agree on 83% of cells; a `live` answer
+  whose 7-token prompt was read in one batch agrees with a one-batch `trace` of the whole text on 80%. So a
+  replay shows the picks of that run, which a later one-batch trace of the same words need not repeat.
 - `tests/test_probe.py`: version, errors, tokenize, weights against the `gguf` package (max difference 0), a CPU
   trace; a MoE trace with `ICECORE_TEST_MOE=1`. Skips when the probe, the libraries or the models are missing.

@@ -3,6 +3,7 @@
 //   icecore-probe tokenize -m MODEL (-p TEXT | --file FILE) [--no-bos] [--no-parse-special] [--no-escape]
 //   icecore-probe trace    -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c N] [-b N] [-ub N] [-fa on|off|auto]
 //                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [--no-callback]
+//   icecore-probe live     -m MODEL [-ngl N] [-c N] [--observe router[,out]] [--no-callback] (requests on stdin)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
 //                   --threads N, -v (llama.cpp log on stderr)
@@ -25,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -135,7 +137,7 @@ struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
-    bool all_outputs = false, plain = false, no_check = false;
+    bool all_outputs = false, plain = false, no_check = false, observe_set = false;
 };
 
 static std::vector<std::string> utf8_argv(int argc, char ** argv) {
@@ -166,7 +168,7 @@ static int to_int(const std::string & opt, const std::string & v) {
 
 static args_t parse_args(const std::vector<std::string> & a) {
     args_t r;
-    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace or weights (see probe/README.md)");
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live or weights (see probe/README.md)");
     r.cmd = a[1];
     for (size_t i = 2; i < a.size(); ++i) {
         const std::string & o = a[i];
@@ -195,7 +197,7 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "--no-escape") r.no_escape = true;
         else if (o == "--all-outputs") r.all_outputs = true;
         else if (o == "--split") r.split = val();
-        else if (o == "--observe") r.observe = val();
+        else if (o == "--observe") { r.observe = val(); r.observe_set = true; }
         else if (o == "--no-callback") r.plain = true;
         else if (o == "--no-check") r.no_check = true;
         else if (o == "-v" || o == "--verbose") r.verbose = true;
@@ -1044,6 +1046,470 @@ static std::string cmd_trace(const args_t & a) {
     return o;
 }
 
+// ------------------------------------------------------------------ live
+//
+// The model writes an answer token by token, and every step's router picks stream out as one JSON line each, so
+// the page can light up the model while it works. One process keeps the model loaded and reads requests from stdin,
+// one JSON object per line:
+//   {"messages": [{"role": "user", "content": "..."}, ...], "max": 256, "think": false, "temp": 0, "seed": 1,
+//    "top": 5, "read_picks": true}         or  {"prompt": "<already rendered text>", ...}       or  {"quit": true}
+// It answers with JSON lines: {"event": "ready", ...} once; then per request {"event": "step", ...} for every token
+// it reads or writes, and {"event": "done", ...}; or {"event": "error", ...}.
+
+// a small JSON reader for the requests (objects, arrays, strings, numbers, true/false/null)
+struct jval {
+    enum kind { NUL, BOOL, NUM, STR, ARR, OBJ } k = NUL;
+    bool b = false;
+    double n = 0;
+    std::string s;
+    std::vector<jval> a;
+    std::vector<std::pair<std::string, jval>> o;
+    const jval * get(const std::string & key) const {
+        for (auto & p : o) if (p.first == key) return &p.second;
+        return nullptr;
+    }
+};
+
+struct jreader {
+    const std::string & s;
+    size_t i = 0;
+    explicit jreader(const std::string & src) : s(src) {}
+    [[noreturn]] void fail(const char * what) { throw probe_error(fmt("bad request JSON at byte %zu: %s", i, what)); }
+    void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i; }
+    void put_utf8(std::string & o, uint32_t c) {
+        if (c < 0x80) o += (char) c;
+        else if (c < 0x800) { o += (char) (0xC0 | (c >> 6)); o += (char) (0x80 | (c & 0x3F)); }
+        else if (c < 0x10000) { o += (char) (0xE0 | (c >> 12)); o += (char) (0x80 | ((c >> 6) & 0x3F)); o += (char) (0x80 | (c & 0x3F)); }
+        else { o += (char) (0xF0 | (c >> 18)); o += (char) (0x80 | ((c >> 12) & 0x3F)); o += (char) (0x80 | ((c >> 6) & 0x3F)); o += (char) (0x80 | (c & 0x3F)); }
+    }
+    uint32_t hex4() {
+        if (i + 4 > s.size()) fail("short \\u escape");
+        uint32_t v = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = s[i++];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v |= c - '0';
+            else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+            else fail("bad \\u escape");
+        }
+        return v;
+    }
+    std::string str() {
+        if (s[i] != '"') fail("expected a string");
+        ++i;
+        std::string o;
+        while (true) {
+            if (i >= s.size()) fail("unterminated string");
+            const char c = s[i++];
+            if (c == '"') return o;
+            if (c != '\\') { o += c; continue; }
+            if (i >= s.size()) fail("unterminated escape");
+            const char e = s[i++];
+            switch (e) {
+                case '"': o += '"'; break;
+                case '\\': o += '\\'; break;
+                case '/': o += '/'; break;
+                case 'b': o += '\b'; break;
+                case 'f': o += '\f'; break;
+                case 'n': o += '\n'; break;
+                case 'r': o += '\r'; break;
+                case 't': o += '\t'; break;
+                case 'u': {
+                    uint32_t c1 = hex4();
+                    if (c1 >= 0xD800 && c1 < 0xDC00 && i + 6 <= s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                        i += 2;
+                        const uint32_t c2 = hex4();
+                        if (c2 >= 0xDC00 && c2 < 0xE000) c1 = 0x10000 + ((c1 - 0xD800) << 10) + (c2 - 0xDC00);
+                        else fail("bad surrogate pair");
+                    }
+                    put_utf8(o, c1);
+                    break;
+                }
+                default: fail("unknown escape");
+            }
+        }
+    }
+    jval value() {
+        ws();
+        if (i >= s.size()) fail("unexpected end");
+        jval v;
+        const char c = s[i];
+        if (c == '{') {
+            v.k = jval::OBJ; ++i; ws();
+            if (i < s.size() && s[i] == '}') { ++i; return v; }
+            while (true) {
+                ws();
+                std::string key = str();
+                ws();
+                if (i >= s.size() || s[i] != ':') fail("expected ':'");
+                ++i;
+                v.o.emplace_back(key, value());
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                if (i < s.size() && s[i] == '}') { ++i; return v; }
+                fail("expected ',' or '}'");
+            }
+        }
+        if (c == '[') {
+            v.k = jval::ARR; ++i; ws();
+            if (i < s.size() && s[i] == ']') { ++i; return v; }
+            while (true) {
+                v.a.push_back(value());
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                if (i < s.size() && s[i] == ']') { ++i; return v; }
+                fail("expected ',' or ']'");
+            }
+        }
+        if (c == '"') { v.k = jval::STR; v.s = str(); return v; }
+        if (s.compare(i, 4, "true") == 0) { v.k = jval::BOOL; v.b = true; i += 4; return v; }
+        if (s.compare(i, 5, "false") == 0) { v.k = jval::BOOL; i += 5; return v; }
+        if (s.compare(i, 4, "null") == 0) { i += 4; return v; }
+        char * end = nullptr;
+        v.n = strtod(s.c_str() + i, &end);
+        if (end == s.c_str() + i) fail("unexpected character");
+        v.k = jval::NUM;
+        i = (size_t) (end - s.c_str());
+        return v;
+    }
+};
+
+static void emit(const std::string & line) {
+    fwrite(line.data(), 1, line.size(), stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+// --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
+static void moe_overrides(const args_t & a, std::vector<std::string> & patterns,
+                          std::vector<llama_model_tensor_buft_override> & ov) {
+    if (a.n_cpu_moe <= 0) return;
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
+    for (int i = 0; i < a.n_cpu_moe; ++i) patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
+    for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
+    ov.push_back({ nullptr, nullptr });
+}
+
+// the top-k next tokens from one row of logits: softmax over the whole vocabulary in double, temperature 1
+static std::string next_top_json(const llama_vocab * vocab, const float * logits, int n_vocab, int K) {
+    double mx = -INFINITY;
+    for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
+    double z = 0.0;
+    for (int v = 0; v < n_vocab; ++v) z += std::exp((double) logits[v] - mx);
+    std::vector<int> order(n_vocab);
+    for (int v = 0; v < n_vocab; ++v) order[v] = v;
+    K = std::min(K, n_vocab);
+    std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int x, int y) {
+        return logits[x] != logits[y] ? logits[x] > logits[y] : x < y;
+    });
+    std::string o = "[";
+    for (int r = 0; r < K; ++r) {
+        const int v = order[r];
+        std::string tj = token_json(vocab, v);
+        tj.pop_back();
+        o += (r ? ", " : "") + tj + ", \"prob\": " + jnum(std::exp((double) logits[v] - mx - std::log(z)), 6) + "}";
+    }
+    return o + "]";
+}
+
+static std::string cmd_live(const args_t & a) {
+    load_backends(a);
+    std::vector<std::string> patterns;
+    std::vector<llama_model_tensor_buft_override> ov;
+    moe_overrides(a, patterns, ov);
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model * model = load_model(a, false, a.ngl, &ov);
+    const auto t1 = std::chrono::steady_clock::now();
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const std::string arch = meta(model, "general.architecture");
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+
+    trace_state st;
+    st.n_layer = llama_model_n_layer(model);
+    st.obs_router_end = false;
+    st.obs_out = false;
+    const std::string observe = a.observe_set ? a.observe : "router";   // live watches the routers unless asked
+    {
+        std::stringstream ss(observe);
+        std::string w;
+        while (std::getline(ss, w, ',')) {
+            if (w == "router") st.obs_router_end = true;
+            else if (w == "out") st.obs_out = true;
+            else if (!w.empty()) { llama_model_free(model); throw probe_error("live: --observe takes router and/or out"); }
+        }
+    }
+    if (arch == "qwen4exp") st.out_prefix = "l_last-";
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) a.n_ctx;
+    cp.n_batch = a.n_batch;
+    cp.n_ubatch = a.n_ubatch;
+    cp.n_seq_max = 1;
+    cp.swa_full = false;
+    cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                       : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    if (!a.plain) { cp.cb_eval = trace_cb; cp.cb_eval_user_data = &st; }
+    cp.no_perf = true;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
+    const int n_ctx = (int) llama_n_ctx(ctx);
+    const int n_ubatch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    const bool no_rollback = llama_model_is_recurrent(model) || llama_model_is_hybrid(model);
+    st.n_total = n_ctx;
+    st.layers.resize(st.n_layer);
+    for (auto & L : st.layers) {
+        L.experts.assign(n_ctx, {});
+        L.weights.assign(n_ctx, {});
+        L.w_rank.assign(n_ctx, -1);
+        L.norm.assign(n_ctx, NAN);
+    }
+    llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+    auto cleanup = [&]() { llama_batch_free(batch); llama_free(ctx); llama_model_free(model); };
+
+    // discovery, as in trace: one token observed for nothing, to learn the names that end each router chain
+    if (!a.plain && st.obs_router_end) {
+        llama_token tok0 = llama_vocab_bos(vocab);
+        if (tok0 == LLAMA_TOKEN_NULL) tok0 = tokenize(vocab, "a", false, false).at(0);
+        st.discover = true;
+        batch.n_tokens = 1;
+        batch.token[0] = tok0; batch.pos[0] = 0; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+        const int rc = llama_decode(ctx, batch);
+        llama_synchronize(ctx);
+        st.discover = false;
+        llama_memory_clear(llama_get_memory(ctx), true);
+        if (rc != 0) { cleanup(); throw probe_error("llama_decode failed (discovery pass)"); }
+        const std::set<std::string> seen(st.seen_names.begin(), st.seen_names.end());
+        for (int il = 0; il < st.n_layer; ++il) {
+            const std::string n = std::to_string(il);
+            const std::string cand[4] = { std::string(W_NAMES[0]) + n, std::string(W_NAMES[1]) + n,
+                                          std::string(W_NAMES[2]) + n + " (reshaped)", std::string(W_NAMES[3]) + n };
+            for (int r = 3; r >= 0; --r) if (seen.count(cand[r])) { st.router_end[cand[r]] = { il, r }; break; }
+        }
+    }
+    const std::string ne = meta(model, arch + ".expert_count");
+    char desc[256] = { 0 };
+    llama_model_desc(model, desc, sizeof(desc));
+    emit("{\"event\": \"ready\", \"probe\": " + probe_json() + ", \"model\": {\"path\": " + json_str(a.model) +
+         ", \"arch\": " + json_str(arch) + ", \"desc\": " + json_str(desc) + ", \"n_layer\": " +
+         std::to_string(st.n_layer) + ", \"n_vocab\": " + std::to_string(n_vocab) + ", \"n_expert\": " +
+         (ne.empty() ? "0" : ne) + ", \"router_ends_found\": " + std::to_string(st.router_end.size()) +
+         ", \"no_rollback\": " + (no_rollback ? "true" : "false") + "}, \"settings\": {\"n_gpu_layers\": " +
+         std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " +
+         std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"flash_attn\": \"" + a.fa +
+         "\", \"callback\": " + (a.plain ? "false" : "true") + ", \"observe\": " + json_str(a.plain ? "" : observe) +
+         "}, \"devices\": " + devices_json() + ", \"load_ms\": " +
+         jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + "}");
+
+    // one step's picks: per layer the expert ids (null where llama.cpp did not run the router for this token),
+    // the router weights, and the layer output size if observed. The record is cleared after it is sent.
+    auto layers_json = [&](int pos) {
+        std::string ex = "[", wt = "[", nm = "[";
+        for (int il = 0; il < st.n_layer; ++il) {
+            auto & L = st.layers[il];
+            const char * sep = il ? ", " : "";
+            if (L.experts[pos].empty()) { ex += std::string(sep) + "null"; }
+            else {
+                ex += std::string(sep) + "[";
+                for (size_t j = 0; j < L.experts[pos].size(); ++j) ex += (j ? "," : "") + std::to_string(L.experts[pos][j]);
+                ex += "]";
+            }
+            if (L.weights[pos].empty()) { wt += std::string(sep) + "null"; }
+            else {
+                wt += std::string(sep) + "[";
+                for (size_t j = 0; j < L.weights[pos].size(); ++j) wt += (j ? "," : "") + jnum(L.weights[pos][j], 4);
+                wt += "]";
+            }
+            nm += std::string(sep) + jnum(L.norm[pos], 6);
+            L.experts[pos].clear(); L.weights[pos].clear(); L.w_rank[pos] = -1; L.norm[pos] = NAN;
+        }
+        std::string o;
+        if (!st.router_end.empty()) o = "\"experts\": " + ex + "], \"weights\": " + wt + "]";   // a model with experts
+        if (st.obs_out) o += std::string(o.empty() ? "" : ", ") + "\"out_norm\": " + nm + "]";
+        return o;
+    };
+
+    std::vector<llama_token> cached;   // the tokens whose memory the context holds
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.empty()) continue;
+        try {
+            jreader jr(line);
+            const jval req = jr.value();
+            if (req.k != jval::OBJ) throw probe_error("a request is one JSON object per line");
+            if (const jval * q = req.get("quit"); q && q->b) break;
+            const jval * jm = req.get("max");
+            const int max_new = jm ? (int) jm->n : 256;
+            const jval * jt = req.get("temp");
+            const double temp = jt ? jt->n : 0.0;
+            const jval * js = req.get("seed");
+            const uint32_t seed = js ? (uint32_t) js->n : 1;
+            const jval * jk = req.get("top");
+            const int topk = jk ? std::max(1, (int) jk->n) : 5;
+            const jval * jr2 = req.get("read_picks");
+            const bool read_picks = jr2 ? jr2->b : true;
+            const jval * jth = req.get("think");
+            const bool think = jth ? jth->b : true;
+
+            // the text: rendered with the model's chat template (llama.cpp's built-in templates), or as given
+            std::string text, how;
+            if (const jval * msgs = req.get("messages")) {
+                const char * tmpl = llama_model_chat_template(model, nullptr);
+                if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+                std::vector<std::string> roles, contents;
+                for (auto & m : msgs->a) {
+                    const jval * r = m.get("role");
+                    const jval * c = m.get("content");
+                    if (!r || !c) throw probe_error("each message needs role and content");
+                    roles.push_back(r->s);
+                    contents.push_back(c->s);
+                }
+                std::vector<llama_chat_message> cm;
+                size_t total = 0;
+                for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+                std::vector<char> buf(total * 2 + 4096);
+                int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+                if (n > (int) buf.size()) {
+                    buf.resize(n + 1);
+                    n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+                }
+                if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+                text.assign(buf.data(), n);
+                how = "llama_chat_apply_template";
+                // thinking off: the empty think block llama-server's Qwen3 template adds for enable_thinking false
+                if (!think) {
+                    const auto tt = tokenize(vocab, "<think>", false, true);
+                    if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                        text += "<think>\n\n</think>\n\n";
+                        how += " + empty <think></think> (thinking off)";
+                    }
+                }
+            } else if (const jval * p = req.get("prompt")) {
+                text = p->s;
+                how = "as given";
+            } else {
+                throw probe_error("a request needs \"messages\" or \"prompt\"");
+            }
+            const auto toks = tokenize(vocab, text, true, true);
+            if (toks.empty()) throw probe_error("the request gave no tokens");
+            if ((int) toks.size() + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; the context holds %d", toks.size(), n_ctx));
+
+            // keep the memory of the tokens this prompt shares with the last one (like llama-server), else start over
+            size_t keep = 0;
+            while (keep < cached.size() && keep < toks.size() && cached[keep] == toks[keep]) ++keep;
+            if (keep == toks.size()) --keep;   // the last prompt token is always read again, for its scores
+            llama_memory_t mem = llama_get_memory(ctx);
+            if (keep < cached.size()) {
+                if (no_rollback || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
+                    llama_memory_clear(mem, true);
+                    keep = 0;
+                }
+            }
+            cached.assign(toks.begin(), toks.begin() + keep);
+
+            // read the prompt in pieces of n_ubatch; scores are kept for the last token only (like llama-server)
+            double read_ms = 0.0;
+            const auto r0 = std::chrono::steady_clock::now();
+            for (size_t i = keep; i < toks.size(); i += n_ubatch) {
+                const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+                batch.n_tokens = n;
+                st.out_pos.clear();
+                for (int k = 0; k < n; ++k) {
+                    batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                    batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                    const bool out = i + k == toks.size() - 1;
+                    batch.logits[k] = out;
+                    if (out) st.out_pos.push_back((int) (i + k));
+                }
+                st.pos0 = (int) i; st.n_tok = n;
+                for (auto & L : st.layers) { L.topk_seen = 0; L.out_seen = 0; }
+                const auto d0 = std::chrono::steady_clock::now();
+                if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading the prompt");
+                llama_synchronize(ctx);
+                read_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+                if (!st.bad.empty()) { const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
+                for (int k = 0; k < n; ++k) {
+                    const int pos = (int) (i + k);
+                    if (read_picks && !a.plain) {
+                        const std::string lj = layers_json(pos);
+                        emit("{\"event\": \"step\", \"phase\": \"read\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
+                             token_json(vocab, toks[pos]) + (lj.empty() ? "" : ", " + lj) + "}");
+                    } else if (!a.plain) {
+                        layers_json(pos);   // clears the record
+                    }
+                }
+                cached.insert(cached.end(), toks.begin() + i, toks.begin() + i + n);
+            }
+            const double read_wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
+
+            // write: sample from the last scores, read the new token, repeat
+            llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+            if (temp <= 0.0) llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+            else {
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
+                llama_sampler_chain_add(smpl, llama_sampler_init_temp((float) temp));
+                llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
+            }
+            std::string out_text, reason = "max";
+            int written = 0;
+            double write_ms = 0.0;
+            int pos = (int) toks.size();
+            std::string next = next_top_json(vocab, llama_get_logits_ith(ctx, -1), n_vocab, topk);
+            llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+            emit("{\"event\": \"step\", \"phase\": \"read-end\", \"pos\": " + std::to_string(pos - 1) + ", \"next\": " + next +
+                 ", \"chosen\": " + token_json(vocab, tok) + "}");
+            const auto w0 = std::chrono::steady_clock::now();
+            while (true) {
+                if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                if (written >= max_new) { reason = "max"; break; }
+                if (pos + 1 > n_ctx) { reason = "context full"; break; }
+                out_text += piece_of(vocab, tok);
+                batch.n_tokens = 1;
+                batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                st.out_pos.assign(1, pos);
+                st.pos0 = pos; st.n_tok = 1;
+                for (auto & L : st.layers) { L.topk_seen = 0; L.out_seen = 0; }
+                const auto d0 = std::chrono::steady_clock::now();
+                if (llama_decode(ctx, batch) != 0) { llama_sampler_free(smpl); throw probe_error("llama_decode failed while writing"); }
+                llama_synchronize(ctx);
+                write_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+                if (!st.bad.empty()) { llama_sampler_free(smpl); const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
+                cached.push_back(tok);
+                ++written;
+                const std::string lj = a.plain ? std::string() : layers_json(pos);
+                next = next_top_json(vocab, llama_get_logits_ith(ctx, -1), n_vocab, topk);
+                const llama_token nt = llama_sampler_sample(smpl, ctx, -1);
+                emit("{\"event\": \"step\", \"phase\": \"write\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
+                     token_json(vocab, tok) + (lj.empty() ? "" : ", " + lj) + ", \"next\": " + next + ", \"chosen\": " +
+                     token_json(vocab, nt) + "}");
+                tok = nt;
+                ++pos;
+            }
+            const double write_wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+            llama_sampler_free(smpl);
+            const int n_read = (int) (toks.size() - keep);
+            emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"text\": " + json_str(out_text) +
+                 ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
+                 ", \"reused_tokens\": " + std::to_string(keep) +
+                 ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(read_ms, 6) +
+                 ", \"wall_ms\": " + jnum(read_wall, 6) + ", \"tok_s\": " + jnum(n_read ? n_read * 1000.0 / read_ms : 0, 6) +
+                 "}, \"write\": {\"tokens\": " + std::to_string(written) + ", \"decode_ms\": " + jnum(write_ms, 6) +
+                 ", \"wall_ms\": " + jnum(write_wall, 6) + ", \"tok_s\": " + jnum(written ? written * 1000.0 / write_ms : 0, 6) +
+                 ", \"wall_tok_s\": " + jnum(written ? written * 1000.0 / write_wall : 0, 6) +
+                 "}, \"timing_is\": \"decode_ms: llama_decode plus synchronize only (the engine's work, with the callback "
+                 "when it is on); wall_ms: also scoring the top next tokens, sampling and sending the lines\"}");
+        } catch (const std::exception & e) {
+            emit("{\"event\": \"error\", \"error\": " + json_str(e.what()) + "}");
+        }
+    }
+    cleanup();
+    return "";
+}
+
 // ------------------------------------------------------------------ weights
 
 static std::string cmd_weights(const args_t & a) {
@@ -1154,6 +1620,7 @@ int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stdin), _O_BINARY);
 #endif
     args_t a;
     std::string out_path;
@@ -1161,7 +1628,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"weights\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -1174,8 +1641,9 @@ int main(int argc, char ** argv) {
         std::string o;
         if (a.cmd == "tokenize") o = cmd_tokenize(a);
         else if (a.cmd == "trace") o = cmd_trace(a);
+        else if (a.cmd == "live") o = cmd_live(a);
         else if (a.cmd == "weights") o = cmd_weights(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace or weights");
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live or weights");
         write_out(out_path, o);
         return 0;
     } catch (const std::exception & e) {
