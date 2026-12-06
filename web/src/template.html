@@ -20,8 +20,10 @@
     <a href="#/live" data-mode="live" data-tip="Chat with the model and watch the speed and memory, measured on this PC.">Live</a>
     <a href="#/quiz" data-mode="quiz" data-tip="Test yourself. Every answer is worked out from the open model's file.">Quiz</a>
   </nav>
+  <button id="live-switch" role="switch" aria-checked="false" data-nonum="label"
+    data-tip="Live: ask the model something and watch Explore light up with the parts it really uses for every word."><span>Live</span><i></i></button>
   <div id="legend-real" data-nonum="label" data-tip="Every number says where it came from: hover it. If this PC can't give a number, the page says so instead of guessing.">
-    <span class="kd k-read"></span>read from the file <span class="kd k-measured"></span>measured here <span class="kd k-worked"></span>worked out
+    <span class="kd k-read"></span>read<span class="lg-long"> from the file</span> <span class="kd k-measured"></span>measured<span class="lg-long"> here</span> <span class="kd k-worked"></span>worked out
   </div>
   <a id="help-link" href="#/help" data-mode="help" data-tip="What icecore is, how to start it, how to remove it, and why nothing leaves your PC.">Start here</a>
 </header>
@@ -30,6 +32,16 @@
   <section id="stage"></section>
   <aside id="info"></aside>
 </main>
+<footer id="dock" hidden>
+  <div class="dk-words"><span id="dk-you"></span><div id="dk-chips"></div></div>
+  <div class="dk-row">
+    <span id="dk-state"></span>
+    <button id="dk-follow" hidden></button>
+    <label class="dk-think" data-tip="Some models (Qwen3, for example) can think out loud before they answer. Ticked, they do: their thinking words light up the model too, marked as thinking."><input type="checkbox" id="dk-think"> let it think first</label>
+    <input type="text" id="dk-in" placeholder="Ask the model something… (it answers here, and Explore lights up as it works)">
+    <button class="primary" id="dk-send">Send</button>
+  </div>
+</footer>
 <div id="tip" role="tooltip"></div>
 <script id="demo-data" type="application/json">/*__DEMO__*/</script>
 <script>/*__JS__*/</script>

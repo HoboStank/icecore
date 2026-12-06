@@ -19,6 +19,7 @@ VIEWS.model = function (route) {
   const x0 = 440, w = 360, d = 80, base = 800;
   const step = Math.min(24, 680 / Math.max(n, 1)), thick = clamp(step * 0.42, 3, 9);
   const yOf = il => base - il * step;
+  MODEL_GEOM = { svg, n, x0, w, d, thick, yOf };   // Live mode draws its lights on these plates (live_explore.js)
 
   TL(svg, { x: 30, y: 40, class: "lbl", "font-size": 22, text: M.name });
   T(svg, { x: 30, y: 62, class: "sub", text: `${M.arch} · ${fmtBytes(M.fileBytes)} · ${n} layers` }, "read",
@@ -36,12 +37,12 @@ VIEWS.model = function (route) {
 
   for (let il = 0; il < n; il++) {
     const L = M.layers[il], y = yOf(il), col = layerColor(L);
-    const g = S("g", { class: "plate", "data-kind": "read", "data-tip": `<b>Layer ${il}</b> · ${layerName(L)}${L.ffn === "experts" ? " + experts" : ""}<br>${fmtBytes(L.bytes)} in ${L.tensors.length} tables (read from the file) · click to open` }, svg);
+    const g = S("g", { class: "plate", "data-il": il, "data-kind": "read", "data-tip": `<b>Layer ${il}</b> · ${layerName(L)}${L.ffn === "experts" ? " + experts" : ""}<br>${fmtBytes(L.bytes)} in ${L.tensors.length} tables (read from the file) · click to open` }, svg);
     S("polygon", { class: "top", points: isoTop(x0, y, w, d), fill: col, "fill-opacity": .32, stroke: col, "stroke-width": 1 }, g);
     S("rect", { x: x0, y, width: w, height: thick, fill: col, "fill-opacity": .75 }, g);
     S("polygon", { points: `${x0 + w},${y} ${x0 + w + d},${y - d / 2} ${x0 + w + d},${y - d / 2 + thick} ${x0 + w},${y + thick}`, fill: col, "fill-opacity": .5 }, g);
     if (step >= 12 || il % 5 === 0 || il === n - 1) S("text", { x: x0 - 8, y: y + thick, class: "tiny", "text-anchor": "end", text: `${il}` }, g);
-    if (L.ffn === "experts") S("circle", { cx: x0 + w - 14, cy: y + thick / 2, r: Math.min(4, thick / 2), fill: "var(--exp)" }, g);
+    if (L.ffn === "experts") S("circle", { class: "exp-dot", cx: x0 + w - 14, cy: y + thick / 2, r: Math.min(4, thick / 2), fill: "var(--exp)" }, g);
     if (L.parts.ngram) S("circle", { cx: x0 + w - 28, cy: y + thick / 2, r: Math.min(4, thick / 2), fill: "var(--ple)" }, g);
     if (L.parts.other) S("circle", { cx: x0 + w - 42, cy: y + thick / 2, r: Math.min(4, thick / 2), fill: "#8899aa" }, g);
     g.addEventListener("click", ev => { zoomFrom(ev); go(`#/layer/${il}`); });
@@ -78,10 +79,13 @@ VIEWS.model = function (route) {
   });
   if (!M.family) TL(svg, { x: 30, y: 150 + kinds.length * 24 + 16, class: "sub", style: "fill:var(--s2)", text: `"${M.arch}" isn't explained yet: every table is shown, grouped by name.` });
   if (M.info && M.info.demo) TL(svg, { x: 30, y: 880, class: "tiny", style: "fill:var(--s2)", text: "Built-in example (read from the file's header). Start icecore to open your own models." });
+  lxDecorate(svg);
   modelInfo(sel);
 };
 
+let MODEL_GEOM = null;
 function modelInfo(sel) {
+  if (sel === "model" && lxOn()) return lxInfo();
   if (sel !== "model") {
     const ts = { embed: [M.byName["token_embd.weight"]], output: [M.byName["output.weight"]], output_norm: M.globals.output_norm || [],
       ngram: M.globals.ngram_table || [], global_other: M.globals.global_other || [], rope: M.globals.rope || [] }[sel] || [];

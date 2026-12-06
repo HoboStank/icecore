@@ -18,7 +18,7 @@ body { display: flex; flex-direction: column; overflow: hidden;
     linear-gradient(rgba(130,200,232,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(130,200,232,.035) 1px, transparent 1px);
   background-size: auto, 28px 28px, 28px 28px; }
 a { color: var(--s0); }
-#topbar { display: flex; align-items: center; gap: 22px; padding: 10px 18px; background: rgba(12,25,36,.92);
+#topbar { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: rgba(12,25,36,.92);
   border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
 .brand .logo { color: var(--ink); font-family: var(--display); font-size: 18px; font-weight: 600; letter-spacing: 0; }
@@ -29,7 +29,7 @@ a { color: var(--s0); }
 .brand .sep { color: var(--faint); margin: 0 6px; font-weight: 400; }
 .dim { color: var(--dim); font-weight: 400; }
 #modes { display: flex; gap: 4px; }
-#modes a { color: var(--dim); text-decoration: none; padding: 6px 12px; border-radius: 8px; font-weight: 600; }
+#modes a { color: var(--dim); text-decoration: none; padding: 6px 10px; border-radius: 8px; font-weight: 600; white-space: nowrap; }
 #modes a:hover { color: var(--ink); background: var(--bg2); }
 #modes a.on { color: var(--bg); background: var(--s0); }
 #crumbs { padding: 0 18px; font-size: 13.5px; line-height: 1.45; color: var(--dim); border-bottom: 1px solid rgba(36,68,90,.6);
@@ -195,3 +195,64 @@ input[type=range] { accent-color: var(--s0); width: 100%; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .bytes { font-family: var(--mono); font-size: 12px; line-height: 1.6; word-break: break-all; }
 .bytes span { padding: 0 1px; border-radius: 3px; }
+
+/* Live mode on Explore (live_explore.js) */
+#live-switch { display: inline-flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px; border-radius: 16px; white-space: nowrap; }
+#live-switch i { position: relative; width: 34px; height: 18px; border-radius: 9px; background: var(--faint); transition: background .2s; }
+#live-switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--dim); transition: transform .2s, background .2s; }
+#live-switch.on { border-color: var(--exp); color: var(--exp); }
+#live-switch.on i { background: rgba(95,211,160,.35); }
+#live-switch.on i::after { transform: translateX(16px); background: var(--exp); }
+#live-switch.busy i::after { animation: pulse 1s ease-in-out infinite; }
+#dock [hidden] { display: none !important; }
+#dock { flex-shrink: 0; border-top: 1px solid var(--line); background: rgba(12,25,36,.96); padding: 6px 18px 8px; }
+.dk-words { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 13px; color: var(--dim); }
+#dk-you { white-space: nowrap; max-width: 34%; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+#dk-you b { color: var(--ink); font-weight: 600; }
+#dk-chips { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
+#dk-chips::-webkit-scrollbar { display: none; }
+.dk-chip { flex-shrink: 0; font-family: var(--mono); font-size: 12.5px; padding: 1px 7px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--line); color: var(--faint); background: transparent; white-space: pre; }
+.dk-chip.seen { color: var(--ink); background: var(--bg2); }
+.dk-chip.think { font-style: italic; border-color: rgba(169,155,240,.45); }
+.dk-chip.think.seen { color: var(--s1); }
+.dk-chip.tag { font-family: inherit; }
+.dk-chip.cur { color: var(--bg); background: var(--glow); border-color: var(--glow); font-style: normal; }
+.dk-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+/* no conversation yet: no words row. A page that can't fit even at its smallest zoom gets a one-row dock (fitPane) */
+.dk-words:has(#dk-you:empty), #dock.compact .dk-words { display: none; }
+.dk-words:has(#dk-you:empty) + .dk-row, #dock.compact .dk-row { margin-top: 0; }
+#dock.compact { padding: 4px 18px 5px; }
+#dk-state { font-size: 12.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
+#dk-in { flex: 1; min-width: 160px; padding: 6px 10px; }
+.dk-think { font-size: 12.5px; color: var(--dim); white-space: nowrap; }
+.dk-why { color: var(--s0); border-bottom: 1px dotted var(--s0); cursor: help; margin-left: 4px; }
+svg.lx .exp-dot { display: none; }
+svg.lx .plate .top { transition: fill-opacity .15s, stroke .15s; }
+svg.lx .plate.lx-pass .top { transition-delay: var(--lxd, 0ms); fill-opacity: .55; stroke: var(--glow); }
+#lx-spots { pointer-events: none; }
+#lx-spots .lx-now { fill: #fff; }
+#lx-spots .lx-before { fill: var(--exp); }
+#lx-mark { pointer-events: none; }
+.lx-card { background: rgba(12,25,36,.55); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+.lx-h { font-family: var(--display); font-size: 12px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--dim); margin: 2px 0 4px; }
+.lx-card .lx-h + .lx-sub { margin-top: -2px; }
+.lx-sub { font-size: 12.5px; color: var(--dim); margin: 2px 0 4px; line-height: 1.4; }
+table.lx-bars { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 6px; }
+table.lx-bars td { padding: 0 4px; line-height: 1.3; white-space: nowrap; }
+table.lx-bars td:nth-child(2) { width: 60%; }
+table.lx-bars td.n { text-align: right; font-family: var(--mono); }
+.lx-grid { display: grid; gap: 2px; margin: 4px 0; }
+.lx-grid i { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--faint); opacity: .55; }
+.lx-grid i.before { background: var(--exp); }
+.lx-grid i.now { background: #fff; opacity: 1; box-shadow: 0 0 5px var(--glow); }
+.lx-key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: middle; margin: 0 3px 0 6px; }
+.lx-key.now { background: #fff; } .lx-key.before { background: var(--exp); }
+#info .kv { font-size: 12.5px; }
+/* the top bar on one line up to 1366 wide: a shorter colour key and model picker (same tooltips) */
+@media (max-width: 1560px) {
+  #topbar { gap: 14px; }
+  #legend-real .lg-long { display: none; }
+  #model-switch { max-width: 170px; }
+}

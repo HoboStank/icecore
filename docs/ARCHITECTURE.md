@@ -90,3 +90,22 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - Answers are kept in `<home>/data/live/<id>.jsonl`: a header line (meta, request), then the probe's lines exactly
   as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`).
 - If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).
+
+### Live on Explore (web/src/live_explore.js)
+- The Live switch sits in the top bar. On: `POST /api/live/on` for the open model, then the dock (a footer under the
+  page) shows the conversation's words as chips and a box to ask. Picking another model switches Live off first.
+- `lxOn()` is true only while the engine is ready or writing **and** runs the model the page has open, so an old
+  answer is never drawn on another model's layers.
+- Asking opens an `EventSource` on `/api/live/stream`; each `write` event becomes one step (word, picks per layer,
+  router weights, next-word chances). Words between `<think>` and `</think>` are marked as thinking.
+- The whole-model view (`views_model.js` keeps its drawing geometry in `MODEL_GEOM`; plates carry `data-il`):
+  `lxDecorate` adds the spots group, the climbing word marker and the next-word box; `lxLights` draws one step:
+  white spots for this word's picks, green for picks of earlier words of the answer (brighter when picked more
+  often), plates glow in turn as the word climbs.
+- The right-hand panel (`lxInfo`) shows one layer's picks with their router weights, that layer's experts over the
+  answer so far, the next-word chances and the answer's counts. Hovering a plate moves it to that layer. A model
+  with no experts says so; its plates still glow.
+- The words play at a steady pace behind the engine; a chip click holds a word, "catch up" jumps to the newest.
+- One screen with the dock: its words row is hidden until the first question (CSS `:has(#dk-you:empty)`). If a
+  page is still too tall at `FIT.min` zoom, `fitPane` gives the dock the `compact` class (one row) for that page;
+  `render` and a resize take it off again.

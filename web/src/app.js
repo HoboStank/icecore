@@ -87,7 +87,7 @@ function render() {
   $("#info").innerHTML = "";
   fn(r);
   layoutPane();
-  FIT.zoom = 1; fitSoon();
+  FIT.zoom = 1; $("#dock").classList.remove("compact"); fitSoon();
   const st = $("#stage").firstElementChild;
   if (st && ZOOM_ORIGIN && !sameView) {
     st.style.setProperty("--ox", ZOOM_ORIGIN[0]); st.style.setProperty("--oy", ZOOM_ORIGIN[1]);
@@ -122,12 +122,19 @@ function fitPane() {
     FIT.zoom = Math.max(FIT.min, FIT.zoom * avail / need - 0.005);
     pane.style.zoom = FIT.zoom;
   }
+  // still too tall at the smallest zoom, with Live's dock open: the dock gives up its words row for this page
+  const dock = $("#dock");
+  if (stage.scrollHeight > stage.clientHeight + 1 && !dock.hidden && !dock.classList.contains("compact")) {
+    dock.classList.add("compact");
+    FIT.zoom = 1;
+    fitPane();
+  }
 }
 function fitSoon() {
   clearTimeout(FIT.timer);
   FIT.timer = setTimeout(() => { fitPane(); fitInfo(); }, 60);
 }
-window.addEventListener("resize", () => { FIT.zoom = 1; fitSoon(); });
+window.addEventListener("resize", () => { FIT.zoom = 1; $("#dock").classList.remove("compact"); fitSoon(); });
 new MutationObserver(() => fitSoon()).observe($("#stage"), { childList: true, subtree: true });
 
 const INFO_TAB_NAMES = [[/^in plain english/i, "Plain English"], [/^real tables/i, "Tables"], [/^real numbers/i, "In the file"],
@@ -248,6 +255,7 @@ async function boot() {
       const ids = (STATE.models.models || []).map(m => m.id);
       const want = new URLSearchParams(location.search).get("model") || localStorage.getItem("icecore-model");
       if (ids.length) await openModel(ids.includes(want) ? want : ids[0]);
+      await lxBoot();
     } catch (e) { console.error(e); }
   }
   if (!M) M = buildModel(JSON.parse($("#demo-data").textContent), { demo: true });
@@ -255,5 +263,6 @@ async function boot() {
   document.body.classList.toggle("demo", !API.online);
   if (!location.hash) history.replaceState(null, "", API.online ? "#/start" : "#/model");
   render();
+  lxBar();
 }
 boot();

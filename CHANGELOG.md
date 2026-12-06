@@ -33,3 +33,8 @@ The first release, for Windows and Linux.
   llama.cpp's fit calculator) and measures the writing speed on your PC with Live off and on; switching it off
   stops it. Each answer's lines stream to the page as they come (`/api/live/stream`) and every answer is kept for
   replay in icecore's own folder (`data/live/`).
+- Live on Explore: a Live switch in the top bar and a bar at the bottom to ask the model something. As it writes,
+  each word climbs the whole-model view, every layer glows as the word passes, and each expert layer lights up the
+  experts its router really picked (this word in white, earlier words in green). The right-hand panel shows a
+  layer's picks with their weights, the next-word chances and both measured speeds (Live on and off). Hover a
+  layer to see its picks; click a word to hold it.
