@@ -249,6 +249,8 @@ class _NvUtil(ctypes.Structure):
 
 
 def _load_nvml():
+    if os.environ.get("ICECORE_NO_NVML"):   # test switch: behave like a PC without NVIDIA's driver (the CPU path)
+        raise OSError("NVML switched off by ICECORE_NO_NVML")
     names = []
     if IS_WIN:
         names = ["nvml.dll", os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvml.dll"),
