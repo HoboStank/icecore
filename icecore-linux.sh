@@ -10,6 +10,7 @@
 # Environment:  ICECORE_HOME     the folder to use
 #               ICECORE_SOURCE   a local icecore checkout to copy the helper from (until the release exists)
 #               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and use that llama.cpp build
+#               ICECORE_NO_SHORTCUT=1 don't add the menu and desktop shortcut on the first run
 #               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as having a
 #                                     wrong sha256, to prove it is refused
 set -u
@@ -278,6 +279,17 @@ fi
 
 # ---------- step 4: start ----------
 rm -rf -- "$DL"
+# a copy of this script in the icecore folder, for the menu and desktop shortcut (and to start icecore again later)
+SELF=$(readlink -f -- "$0" 2>/dev/null || echo "$0")
+if [ "$SELF" != "$IC_HOME/icecore-linux.sh" ] && [ -f "$SELF" ]; then cp -f -- "$SELF" "$IC_HOME/icecore-linux.sh"; fi
+if [ "${ICECORE_NO_SHORTCUT:-}" != "1" ] && [ ! -f "$IC_HOME/data/shortcut.txt" ]; then
+    PYTHONPATH="$APP/helper" "$UVEXE" run --offline --no-project --python 3.12 python -m icecore.shortcut \n        --home "$IC_HOME" --script "$IC_HOME/icecore-linux.sh" --icon "$APP/helper/icecore/icons/icecore.png" >>"$LOG" 2>&1
+    if [ -f "$IC_HOME/data/shortcut.txt" ]; then
+        say "  Added icecore to your applications menu (and your desktop, if you have one)."
+    else
+        say "  No shortcut was made (see the log). Start icecore again with: bash $IC_HOME/icecore-linux.sh"
+    fi
+fi
 say ""
 say "Step 4 of 4: starting icecore (it serves on 127.0.0.1 only: nothing on the network can reach it)"
 if [ -n "${NOSCREEN:-}" ]; then

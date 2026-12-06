@@ -21,6 +21,7 @@ NET = os.environ.get("ICECORE_NET_TESTS") == "1"
 def run_script(args, env_extra=None, timeout=120):
     env = dict(os.environ)
     env.pop("ICECORE_SOURCE", None)
+    env["ICECORE_NO_SHORTCUT"] = "1"  # never put a shortcut on the real desktop from a test
     env.update(env_extra or {})
     if WINDOWS:
         quoted = " ".join(f'"{a}"' for a in args)

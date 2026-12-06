@@ -11,6 +11,7 @@ $env:ICECORE_HOME = (Resolve-Path $InstallDir).Path
 $env:ICECORE_SOURCE = $repo
 $env:ICECORE_NO_BROWSER = "1"
 $env:ICECORE_NO_PAUSE = "1"
+$env:ICECORE_NO_SHORTCUT = "1"
 $env:ICECORE_PORT = "$Port"
 $root = Start-Process -FilePath "cmd.exe" -ArgumentList "/d", "/c", "`"$(Join-Path $repo 'icecore-windows.bat')`"" -WorkingDirectory $repo -PassThru -WindowStyle Hidden
 

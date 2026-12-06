@@ -28,7 +28,9 @@ against its published fingerprint (`sha256`) before using it:
 - the icecore helper,
 - the official llama.cpp build for your graphics card: NVIDIA, other cards through Vulkan, or the CPU if there is no card.
 
-Later runs just start it, offline. No admin rights are needed, and nothing is installed anywhere else.
+The first run also puts an icecore shortcut on your desktop (and, on Linux, in your apps menu), so later you can start it
+from there. Later runs just start it, offline. No admin rights are needed, and nothing else is installed.
+Set `ICECORE_NO_SHORTCUT=1` before the first run if you don't want the shortcut.
 
 ## "Do you want to run this?"
 
@@ -46,7 +48,8 @@ so you can read it (or ask someone you trust to) and decide for yourself.
 ## Remove it
 
 Everything lives in one folder: `%LOCALAPPDATA%\icecore` on Windows, `~/.local/share/icecore` on Linux. Close icecore's
-window and delete that folder: that's all. Your model files are never moved or changed.
+window, delete that folder and the icecore shortcut on your desktop (on Linux also
+`~/.local/share/applications/icecore.desktop`): that's all. Your model files are never moved or changed.
 
 ## What's inside
 

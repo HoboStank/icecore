@@ -13,6 +13,7 @@ rem               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and 
 rem               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as
 rem                                     having a wrong sha256, to prove it is refused
 rem               ICECORE_NO_PAUSE=1    don't wait for a key after an error
+rem               ICECORE_NO_SHORTCUT=1 don't make the desktop shortcut on the first run
 setlocal EnableExtensions DisableDelayedExpansion
 title icecore
 
@@ -239,6 +240,18 @@ if errorlevel 1 goto :failed
 rem ---------- step 4: start ----------
 :step4
 if exist "%DL%" rmdir /s /q "%DL%" 2>nul
+rem a copy of this script in the icecore folder, for the desktop shortcut (and to start icecore again later)
+if /i not "%~f0"=="%IC_HOME%\icecore-windows.bat" copy /y "%~f0" "%IC_HOME%\icecore-windows.bat" >nul 2>&1
+if "%ICECORE_NO_SHORTCUT%"=="1" goto :step4_start
+if exist "%IC_HOME%\data\shortcut.txt" goto :step4_start
+set "PYTHONPATH=%APP%\helper"
+"%UVEXE%" run --offline --no-project --python 3.12 python -m icecore.shortcut --home "%IC_HOME%" --script "%IC_HOME%\icecore-windows.bat" --icon "%APP%\helper\icecore\icons\icecore.ico" >>"%LOG%" 2>&1
+if exist "%IC_HOME%\data\shortcut.txt" (
+  call :say "  Made an icecore shortcut on your desktop: double-click it to start icecore next time."
+) else (
+  call :say "  No desktop shortcut was made (see the log). Start icecore again with %IC_HOME%\icecore-windows.bat"
+)
+:step4_start
 call :say ""
 call :say "Step 4 of 4: starting icecore (it serves on 127.0.0.1 only: nothing on the network can reach it)"
 if defined NOBROWSER (
