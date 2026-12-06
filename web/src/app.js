@@ -197,6 +197,13 @@ document.addEventListener("keydown", e => {
 (function tooltips() {
   const tip = $("#tip");
   let cur = null;
+  const place = e => {
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = e.clientX + 16, y = e.clientY + 18;
+    if (x + w > innerWidth - 8) x = e.clientX - w - 12;
+    if (y + h > innerHeight - 8) y = e.clientY - h - 12;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  };
   document.addEventListener("mouseover", e => {
     const el = e.target.closest && e.target.closest("[data-tip]");
     if (el === cur) return;
@@ -204,15 +211,9 @@ document.addEventListener("keydown", e => {
     if (!el) { tip.classList.remove("show"); return; }
     tip.innerHTML = el.getAttribute("data-tip");
     tip.classList.add("show");
+    place(e);       // also here: a page change can slide an element under a mouse that isn't moving
   });
-  document.addEventListener("mousemove", e => {
-    if (!cur) return;
-    const w = tip.offsetWidth, h = tip.offsetHeight;
-    let x = e.clientX + 16, y = e.clientY + 18;
-    if (x + w > innerWidth - 8) x = e.clientX - w - 12;
-    if (y + h > innerHeight - 8) y = e.clientY - h - 12;
-    tip.style.left = x + "px"; tip.style.top = y + "px";
-  });
+  document.addEventListener("mousemove", e => { if (cur) place(e); });
   document.addEventListener("mouseleave", () => { cur = null; tip.classList.remove("show"); });
 })();
 
