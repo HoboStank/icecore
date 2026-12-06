@@ -18,7 +18,7 @@ VIEWS.live = function () {
     <div class="card"><h3>Card and memory, right now</h3><div id="lv-gpu" class="kv"></div></div>`;
   showInfo({ key: "model", title: "Watching the model work", chip: "live",
     plain: `"Load" asks llama.cpp's fit calculator for settings that fit this machine, then starts llama.cpp's own server with them
-      (on 127.0.0.1 only). Every reply shows how fast the model wrote, from the server's own timings.`,
+      (on <code>127.0.0.1</code> only). Every reply shows how fast the model wrote, from the server's own timings.`,
     why: `Reading speed (the prompt) and writing speed (the reply) differ a lot: reading is done in big batches, writing one token at a time.`,
     extra: `<h3>Watch for</h3><p>How memory on the card changes when the model loads, and how writing speed changes as the chat gets longer.</p>` });
   $("#lv-send").onclick = send;
@@ -84,7 +84,7 @@ function pollMetrics() {
     const el = $("#lv-gpu");
     if (!el) return;
     if (!g || !g.length) { el.innerHTML = `<div>Card</div><div>${na("this machine reports no live card readings (they come from NVIDIA's driver only)")}</div>`; return; }
-    el.innerHTML = g.map(c => `<div style="grid-column:1/-1;font-weight:600">${esc(c.name && c.name.value !== undefined ? c.name.value : c.name || "card")}</div>
+    el.innerHTML = g.map(c => `<div style="grid-column:1/-1;font-weight:600">${nm(esc(c.name && c.name.value !== undefined ? c.name.value : c.name || "card"), "the card's name, from NVIDIA's driver (NVML)")}</div>
       <div>memory in use</div><div>${mval("used_mib", c.used_mib)}</div>
       <div>memory total</div><div>${mval("total_mib", c.total_mib)}</div>
       <div>busy</div><div>${mval("busy_pct", c.busy_pct)}</div>

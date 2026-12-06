@@ -4,7 +4,7 @@
 
 const PRETTY = { os: "System", cpu: "Processor", ram: "Memory (RAM)", disk: "Free disk", gpus: "Graphics cards", gpu: "Graphics card",
   total_mib: "total", free_mib: "free", used_mib: "in use", busy_pct: "busy", temp_c: "temperature", name: "name", cores: "cores",
-  threads: "threads", total_bytes: "total", free_bytes: "free", version: "version" };
+  threads: "threads", total_bytes: "total", free_bytes: "free", version: "version", gpus_note: "Graphics cards" };
 const pretty = k => PRETTY[k] || k.replace(/_/g, " ");
 function unitFmt(k, v) {
   if (typeof v !== "number") return esc(String(v));
@@ -78,10 +78,10 @@ function modelRow(m, isHelper) {
   const cur = m.id === STATE.modelId;
   const kind = m.kind || "model";
   return `<tr class="${cur ? "cur" : ""} ${isHelper ? "helper" : ""}">
-    <td>${isHelper ? "↳ " : ""}<b>${esc(m.name || m.file_name || "?")}</b><br><span class="dim mono">${esc(m.file_name || "")}</span></td>
-    <td>${esc(m.arch || "")}${kind !== "model" ? ` <span class="badge">${esc(kind)}</span>` : ""}</td>
+    <td>${isHelper ? "↳ " : ""}<b>${nm(esc(m.name || m.file_name || "?"), "the model's name, read from general.name in its file")}</b><br><code class="dim mono">${esc(m.file_name || "")}</code></td>
+    <td>${nm(esc(m.arch || ""), "the design, read from general.architecture in the file")}${kind !== "model" ? ` <span class="badge">${esc(kind)}</span>` : ""}</td>
     <td class="n">${m.size ? rd(fmtBytes(m.size), "the file's size on disk") : ""}</td>
-    <td>${esc(m.source || "")}</td>
+    <td>${nm(esc(m.source || ""))}</td>
     <td>${isHelper ? "" : `<button data-open="${esc(m.id)}">${cur ? "Open ✓" : "Open"}</button> <button data-fit="${esc(m.id)}">Fits?</button>`}</td></tr>
     ${isHelper ? "" : `<tr class="fitrow" id="fit-${esc(m.id)}" hidden><td colspan="5"></td></tr>`}`;
 }
@@ -116,7 +116,7 @@ async function pollJob(job, onTick) {
 }
 function fitText(f) {
   const how = "llama.cpp's own fit calculator (llama-fit-params) on this machine";
-  const rows = (f.breakdown || []).map(r => `<tr><td>${esc(r.device)}</td>
+  const rows = (f.breakdown || []).map(r => `<tr><td>${nm(esc(r.device), "the device name llama.cpp's fit calculator printed")}</td>
     <td class="n">${r.model_mib !== undefined ? wk(fmt(r.model_mib) + " MiB", how + ": the model's tables on this device") : ""}</td>
     <td class="n">${r.context_mib !== undefined ? wk(fmt(r.context_mib) + " MiB", how + ": the chat memory (context)") : ""}</td>
     <td class="n">${r.compute_mib !== undefined ? wk(fmt(r.compute_mib) + " MiB", how + ": working space") : ""}</td>

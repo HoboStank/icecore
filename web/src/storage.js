@@ -91,7 +91,7 @@ function loadBlock() {
     $("#sg-dec").innerHTML = `<h3>Decoded</h3>
       <div class="kv">${scalar.map(([k, v]) => `<div>${esc(k)}</div><div>${rd(String(v), "decoded from the block's bytes")}</div>`).join("")}
       ${arr.map(([k, v]) => `<div>${esc(k)}</div><div class="mono">${rd(v.join(" "), "decoded from the block's bytes")}</div>`).join("")}</div>
-      ${f.formula ? `<p class="dim" style="font-size:12.5px">${esc(f.formula)}</p>` : ""}
+      ${f.formula ? `<p class="dim" style="font-size:12.5px">How each number is rebuilt: <code>${esc(f.formula)}</code></p>` : ""}
       <h3 style="margin-top:10px">The ${rd(fmt(b.n_values), "ggml's numbers per block")} numbers it holds <span class="dim" style="text-transform:none;letter-spacing:0">(hover one for its sum)</span></h3>
       <div class="weights" style="grid-template-columns:repeat(32,minmax(0,1fr))">${vals}</div>
       ${f.scales && f.d !== undefined ? `<p style="font-size:12.5px;margin-top:8px">Rounding steps per group (d × scale): ${f.scales.map((s, k) =>

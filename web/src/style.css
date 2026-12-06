@@ -184,6 +184,8 @@ input[type=range] { accent-color: var(--s0); width: 100%; }
 .badge.ok { color: var(--exp); border-color: var(--exp); } .badge.no { color: var(--warn); border-color: var(--warn); }
 .weights { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 2px; }
 .weights i { display: block; height: 14px; border-radius: 2px; }
+.weights.dense { gap: 1px; }
+.weights.dense i { height: 10px; border-radius: 0; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .bytes { font-family: var(--mono); font-size: 12px; line-height: 1.6; word-break: break-all; }
 .bytes span { padding: 0 1px; border-radius: 3px; }

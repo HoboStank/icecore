@@ -13,7 +13,7 @@ const TERMS = {
   neuron: "The smallest working unit: it reads the word's numbers, boils them down to one number, and writes a list of numbers back, scaled by that one number.",
   attention: "Looking back at earlier words to decide what matters for this one.",
   quantization: "Storing each number with fewer bits so the file fits in memory, at the cost of a little rounding error.",
-  rmsnorm: "RMSNorm: rescales a list of numbers so its typical size is 1, then multiplies by learned per-number scales. Keeps numbers from blowing up.",
+  rmsnorm: "RMSNorm: rescales a list of numbers so its typical size is one, then multiplies by learned per-number scales. Keeps numbers from blowing up.",
   sigmoid: "Sigmoid: squashes any number into the range 0 to 1, like a dimmer switch.",
   silu: "SiLU, the 'soft switch': negative inputs come out near 0, positive inputs pass through almost unchanged.",
   softmax: "Softmax: turns a list of raw scores into percentages that add up to 100%.",
@@ -73,7 +73,7 @@ const BLOCKS = {
   norm: {
     title: () => "Norms: keeping the numbers in range", chip: "rescaler", color: "var(--dim)",
     plain: () => `Before (and in some models after) each part, an [[rmsnorm|RMSNorm]] rescales the word's list of numbers so their typical
-      size is 1, then multiplies each number by its own learned scale. The scales are the small tables listed here.`,
+      size is one, then multiplies each number by its own learned scale. The scales are the small tables listed here.`,
     why: () => `Without it, numbers would grow or shrink a little at every layer and blow up by the top. Small, but every layer needs it.`,
   },
   attention: {
