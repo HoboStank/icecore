@@ -3,6 +3,8 @@
 // callback): the real tokens, each layer's output size, the real router picks, and the real next-word scores.
 // Play / step / pause walks one token up the layers. No value here is made up: before a trace, the page shows none.
 
+// a value the trace didn't keep (by default only the last token's values are kept in the last layer)
+const notKept = why => `<span class="na" data-kind="na" data-tip="${esc(why)}">not kept by this trace</span>`;
 const FL = { trace: null, tok: 0, layer: -1, timer: null, busy: false, prompt: "The capital of France is" };
 STOPPERS.push(view => { if (view !== "follow" && FL.timer) { clearInterval(FL.timer); FL.timer = null; } });
 
@@ -82,9 +84,9 @@ function drawFollow() {
   const tok = tr.tokens[FL.tok];
   const Lr = FL.layer >= 0 ? tr.layers[FL.layer] : null;
   $("#fl-now").innerHTML = Lr ? `<h3>Layer ${ms(FL.layer, "the layer the trace is at")} · token ${ms(esc(JSON.stringify(tok.piece)), "the model's own tokenizer")}</h3>
-    <div class="kv"><div>output size</div><div>${Lr.out_norm[FL.tok] === null ? na(tr.null_means || "the trace kept only the last token in this layer") : ms(Lr.out_norm[FL.tok].toPrecision(5), tr.layer_out_norm_is + "; " + how)}</div>
-    <div>ran on</div><div>${esc(Lr.ran_on || "")}</div></div>
-    ${Lr.router && !Lr.router.experts[FL.tok] ? `<p>Experts the router picked: ${na(tr.null_means || "the trace kept only the last token in this layer")}</p>` : Lr.router ? `<h3 style="margin-top:10px">Experts the router picked</h3><table class="facts"><tr><th>expert</th><th class="n">weight</th></tr>
+    <div class="kv"><div>output size</div><div>${Lr.out_norm[FL.tok] === null ? notKept(tr.null_means || "the trace kept only the last token in this layer") : ms(Lr.out_norm[FL.tok].toPrecision(5), tr.layer_out_norm_is + "; " + how)}</div>
+    <div>ran on</div><div>${nm(esc(Lr.ran_on || ""), "the device llama.cpp ran this layer on, recorded by the trace")}</div></div>
+    ${Lr.router && !Lr.router.experts[FL.tok] ? `<p>Experts the router picked: ${notKept(tr.null_means || "the trace kept only the last token in this layer")}</p>` : Lr.router ? `<h3 style="margin-top:10px">Experts the router picked</h3><table class="facts"><tr><th>expert</th><th class="n">weight</th></tr>
       ${Lr.router.experts[FL.tok].map((e, k) => `<tr><td><a href="#/layer/${FL.layer}/expert/${e}">${ms(e, "the router's pick, " + how)}</a></td>
       <td class="n">${ms(Lr.router.weights[FL.tok][k].toFixed(4), tr.router_weights_are + "; " + how)}</td></tr>`).join("")}</table>` :
       `<p class="dim">No router in this layer: every word goes through the whole layer.</p>`}` :
@@ -99,7 +101,7 @@ function drawFollow() {
   showInfo({ key: Lr ? "layer" : "model", L: Lr ? L : null, title: Lr ? undefined : "Follow one word", chip: "trace",
     plain: Lr ? undefined : `A real run of your words through ${mname()} on this PC. Each layer row shows how big that layer's output was for the
       chosen token and, in layers with experts, which experts the router really picked (brighter = more weight).`,
-    why: Lr ? undefined : `Measured, not drawn: ${esc(how)}.`,
+    why: Lr ? undefined : `Measured, not drawn: <span data-nonum="label">${esc(how)}</span>.`,
     buttons: Lr ? [["Open layer " + FL.layer, `#/layer/${FL.layer}`]] : [] });
   fitSoon();
 }
