@@ -1,5 +1,7 @@
 """The helper's HTTP server: the pages plus a small JSON API. Binds to 127.0.0.1 only."""
 import json
+import sys
+import socket
 import os
 import platform
 import threading
@@ -90,6 +92,17 @@ def make_handler(app):
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # Python's HTTP server sets SO_REUSEADDR; on Windows that lets a second program bind a port already in use, so
+    # "use the next free port" would never happen. There, ask for the port exclusively instead.
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def serve(home, port=8710):
     app = App(home)
     import importlib.util
@@ -99,7 +112,7 @@ def serve(home, port=8710):
     httpd, last = None, None
     for p in range(port, port + 11):  # the next free port if this one is taken
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", p), make_handler(app))
+            httpd = _Server(("127.0.0.1", p), make_handler(app))
             break
         except OSError as e:
             last = e

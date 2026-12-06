@@ -31,3 +31,14 @@ def test_host_and_origin_guards(tmp_path):
                                                  "Content-Type": "application/json"})[0] == 200
     finally:
         httpd.shutdown()
+
+
+def test_second_helper_takes_the_next_port(tmp_path):
+    a = serve(str(tmp_path), port=18720)
+    b = serve(str(tmp_path), port=18720)
+    try:
+        assert a.server_address[1] == 18720
+        assert b.server_address[1] == 18721
+    finally:
+        a.server_close()
+        b.server_close()
