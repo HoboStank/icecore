@@ -29,3 +29,7 @@ The first release, for Windows and Linux.
 - `THIRD-PARTY-NOTICES.md`, with llama.cpp's MIT licence, in the helper and icecore-probe downloads.
 - `icecore-probe live`: keeps a model loaded and streams each token as it is read or written, with every layer's
   picked experts and router weights and the top next words (the ground work for Live mode on Explore).
+- Live mode's engine in the helper: switching Live on starts `icecore-probe live` on the chosen model (settings from
+  llama.cpp's fit calculator) and measures the writing speed on your PC with Live off and on; switching it off
+  stops it. Each answer's lines stream to the page as they come (`/api/live/stream`) and every answer is kept for
+  replay in icecore's own folder (`data/live/`).

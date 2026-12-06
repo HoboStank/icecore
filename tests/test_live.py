@@ -1,0 +1,250 @@
+"""Live mode's engine in the helper (helper/icecore/live.py) and its API: switch on, stream, keep for replay,
+switch off (proof L-4: Live off leaves no model process). The engine tests skip when icecore-probe, llama.cpp's
+libraries or the test models are not on this machine; the MoE test on the graphics card needs ICECORE_TEST_MOE=1.
+"""
+import http.client
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+
+import pytest
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(ROOT, "helper"))
+
+from icecore import live, probe  # noqa: E402
+from icecore.server import serve  # noqa: E402
+
+EXE = probe.find_probe()
+CPU = os.environ.get("ICECORE_LLAMA_DIR") or os.path.join(ROOT, "local", "llama", "cpu")
+CUDA = os.path.join(ROOT, "local", "llama", "cuda")
+MODELS = os.path.join(ROOT, "local", "models")
+SMALL = os.path.join(MODELS, "Qwen3-0.6B-Q8_0.gguf")
+MOE = os.path.join(MODELS, "Qwen3-30B-A3B-Q4_K_M.gguf")
+
+
+def need_engine(lib, model):
+    if EXE is None or not os.path.isfile(os.path.join(lib, probe.LIB_NAME)):
+        pytest.skip("icecore-probe or llama.cpp's libraries are not on this machine")
+    if not os.path.isfile(model):
+        pytest.skip("missing " + os.path.relpath(model, ROOT))
+
+
+def alive(pid):
+    if sys.platform == "win32":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
+        return str(pid) in out.split()
+    return os.path.exists(f"/proc/{pid}")
+
+
+# ---- no engine needed ----
+def test_settings_from_the_fit_calculator():
+    assert live.settings_from_fit(["-c", "8192", "-ngl", "-1"]) == {"-c": "8192", "-ngl": "999"}
+    assert live.settings_from_fit(["--ctx-size", "4096", "--n-gpu-layers", "20", "--n-cpu-moe", "12", "-fa", "on"]) == \
+        {"-c": "4096", "-ngl": "20", "--n-cpu-moe": "12", "-fa": "on"}
+    with pytest.raises(live.LiveError, match="can't use yet: -ts 1,1"):
+        live.settings_from_fit(["-c", "8192", "-ts", "1,1"])
+
+
+def test_answer_ids_cannot_reach_outside_the_live_folder(tmp_path):
+    s = live.Session(str(tmp_path))
+    for bad in (None, "", "../x", "..\\x", "a/b", "C:x", "ä", "a b"):
+        assert not s.exists(bad)
+        with pytest.raises(KeyError):
+            s.answer(bad)
+    with pytest.raises(live.LiveError, match="Live is off"):
+        s.ask({"prompt": "hi"})
+
+
+def _get(port, path, headers=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c.request("GET", path, headers={"Host": f"127.0.0.1:{port}", **(headers or {})})
+    r = c.getresponse()
+    return r.status, r.getheader("Content-Type"), r.read()
+
+
+def _post(port, path, body):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    c.request("POST", path, body=json.dumps(body).encode(), headers={"Host": f"127.0.0.1:{port}",
+                                                                     "Content-Type": "application/json"})
+    r = c.getresponse()
+    return r.status, json.loads(r.read() or b"{}")
+
+
+def sse(raw):
+    """Parse a server-sent events body into (id, event name, data) triples."""
+    out = []
+    for block in raw.decode("utf-8").split("\n\n"):
+        eid, name, data = None, "message", None
+        for ln in block.split("\n"):
+            if ln.startswith("id: "):
+                eid = int(ln[4:])
+            elif ln.startswith("event: "):
+                name = ln[7:]
+            elif ln.startswith("data: "):
+                data = json.loads(ln[6:])
+        if data is not None:
+            out.append((eid, name, data))
+    return out
+
+
+def test_event_stream_route(tmp_path):
+    httpd = serve(str(tmp_path), port=18720)
+    port = httpd.server_address[1]
+
+    def items(q, headers):
+        if q.get("x") == "missing":
+            raise KeyError("no such thing")
+        start = int(headers.get("Last-Event-ID", -1)) + 1
+        for i in range(start, 3):
+            if i == 1:
+                yield None            # a keep-alive in between
+            yield i, {"n": i, "text": "é"}
+    httpd.app.stream("/api/test/stream", items)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        code, ctype, body = _get(port, "/api/test/stream")
+        assert code == 200 and ctype.startswith("text/event-stream")
+        assert b": still here" in body
+        assert sse(body) == [(0, "message", {"n": 0, "text": "é"}), (1, "message", {"n": 1, "text": "é"}),
+                             (2, "message", {"n": 2, "text": "é"}), (None, "end", {})]
+        assert [e for e, _, _ in sse(_get(port, "/api/test/stream", {"Last-Event-ID": "1"})[2])] == [2, None]
+        assert _get(port, "/api/test/stream?x=missing")[0] == 404
+        assert _get(port, "/api/test/stream", {"Host": f"evil.example:{port}"})[0] == 403
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# ---- the engine, small model on the CPU ----
+def test_live_on_stream_replay_off_small_model_on_cpu(tmp_path, monkeypatch):
+    need_engine(CPU, SMALL)
+    monkeypatch.setenv("ICECORE_LLAMA_DIR", CPU)
+    from icecore import finder   # only the test model, no scan of this PC's folders
+    monkeypatch.setattr(finder, "find_models", lambda extra_paths=(): {"models": [{"path": SMALL}], "helpers": [],
+                                                                         "unmatched_helpers": []})
+    httpd = serve(str(tmp_path), port=18730)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        models = json.loads(_get(port, "/api/models")[2])
+        mid = models["models"][0]["id"]
+        assert _get(port, "/api/live/state")[2] and json.loads(_get(port, "/api/live/state")[2])["phase"] == "off"
+        code, job = _post(port, "/api/live/on", {"id": mid, "args": {"-ngl": "0", "-c": "2048"}})
+        assert code == 200
+        t0 = time.time()
+        while job["state"] == "running" and time.time() - t0 < 300:
+            time.sleep(0.5)
+            job = json.loads(_get(port, "/api/job?id=" + job["id"])[2])
+        assert job["state"] == "done", job
+        st = json.loads(_get(port, "/api/live/state")[2])
+        assert st["on"] and st["phase"] == "ready" and alive(st["pid"])
+        sp = st["speeds"]
+        assert sp["live_off"]["kind"] == "measured" and sp["live_on"]["kind"] == "measured"
+        assert sp["same_answer"] is True and sp["tokens"] == [live.SPEED_TOKENS] * 4
+        assert len(sp["runs"]["live_off"]) == len(sp["runs"]["live_on"]) == 2
+        assert abs(sp["live_off"]["value"] - sum(sp["runs"]["live_off"]) / 2) < 0.11   # the mean of the two runs
+        assert st["engine"]["settings"]["callback"] is True and st["engine"]["model"]["n_expert"] == 0
+
+        code, a = _post(port, "/api/live/ask", {"messages": [{"role": "user", "content": "Say hello."}], "max": 12})
+        assert code == 200, a
+        aid = a["answer"]
+        code, ctype, body = _get(port, "/api/live/stream?answer=" + aid)
+        assert code == 200
+        evs = sse(body)
+        assert evs[-1][1] == "end"
+        events = [d for _, name, d in evs if name == "message"]
+        assert [e for e, name, _ in evs if name == "message"] == list(range(len(events)))
+        assert events[-1]["event"] == "done" and events[-1]["watched"] is True
+        writes = [e for e in events if e.get("phase") == "write"]
+        assert len(writes) == events[-1]["write"]["tokens"] <= 12
+        assert [e for e in events if e.get("phase") == "read"]           # the prompt's own steps are streamed too
+
+        # kept for replay: the same events from memory, from the file, and after a restart
+        whole = json.loads(_get(port, "/api/live/answer?id=" + aid)[2])
+        assert whole["events"] == events and whole["state"] == "done" and whole["meta"]["picks_are"] == "this run's picks"
+        assert sse(_get(port, f"/api/live/stream?answer={aid}&from=3")[2])[0][2] == events[3]
+        listed = json.loads(_get(port, "/api/live/answers")[2])["answers"]
+        assert listed[0]["id"] == aid and listed[0]["write"]["tokens"] == len(writes)
+        fresh = live.Session(str(tmp_path))
+        assert fresh.answer(aid)["events"] == events
+        assert [ev for _, ev in fresh.follow(aid)] == events
+        assert _get(port, "/api/live/answer?id=nope")[0] == 404
+
+        # L-4: switched off, the engine process is gone and Live refuses to answer
+        pid = st["pid"]
+        code, off = _post(port, "/api/live/off", {})
+        assert code == 200 and off["process_gone"] and off["exit_code"] == 0 and off["pid"] == pid
+        assert not alive(pid)
+        assert off["state"]["phase"] == "off" and not off["state"]["on"]
+        assert _post(port, "/api/live/ask", {"prompt": "hi"})[0] == 409
+    finally:
+        httpd.app.live.off()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_the_engine_stops_when_the_helper_dies(tmp_path):
+    """L-4 the hard way: the helper is killed without a word; the engine reads the end of its input and stops."""
+    need_engine(CPU, SMALL)
+    script = textwrap.dedent(f"""
+        import sys, time
+        sys.path.insert(0, {os.path.join(ROOT, 'helper')!r})
+        from icecore import live
+        s = live.Session({str(tmp_path)!r})
+        st = s.on({SMALL!r}, {CPU!r}, args={{"-ngl": "0", "-c": "1024"}})
+        print(st["pid"], flush=True)
+        time.sleep(600)
+    """)
+    p = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    try:
+        pid = int(p.stdout.readline())
+        assert alive(pid)
+        p.kill()                 # no clean-up runs in the helper
+        p.wait(30)
+        t0 = time.time()
+        while alive(pid) and time.time() - t0 < 30:
+            time.sleep(0.5)
+        assert not alive(pid)
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+# ---- the MoE model on the graphics card ----
+def gpu_used_mib():
+    out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                         capture_output=True, text=True).stdout
+    return int(out.split()[0])
+
+
+def test_live_moe_on_the_card_speeds_and_off_frees_the_card(tmp_path):
+    if not os.environ.get("ICECORE_TEST_MOE"):
+        pytest.skip("set ICECORE_TEST_MOE=1 to load the 18 GB MoE test model")
+    need_engine(CUDA, MOE)
+    before = gpu_used_mib()
+    s = live.Session(str(tmp_path))
+    try:
+        st = s.on(MOE, CUDA)          # settings from llama.cpp's fit calculator
+        during = gpu_used_mib()
+        sp = st["speeds"]
+        assert st["phase"] == "ready" and sp["same_answer"] is True
+        assert sp["live_off"]["value"] > sp["live_on"]["value"] > 0     # watching the routers costs
+        a = s.ask({"messages": [{"role": "user", "content": "What is the capital of France?"}], "max": 24})
+        events = [ev for _, ev in s.follow(a["answer"])]
+        writes = [e for e in events if e.get("phase") == "write"]
+        assert writes and all(len(e["experts"]) == 48 and all(len(x) == 8 for x in e["experts"]) for e in writes)
+        pid = st["pid"]
+        off = s.off()
+        assert off["process_gone"] and not alive(pid)
+        time.sleep(2)
+        after = gpu_used_mib()
+        print(json.dumps({"speeds": sp, "settings": st["settings"], "gpu_mib": [before, during, after]}))
+        assert during - before > 15000            # the model was on the card
+        assert after - before < 1000              # and it is gone
+    finally:
+        s.off()

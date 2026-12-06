@@ -19,7 +19,8 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   finder.py     finds GGUF files: Ollama store, LM Studio, Hugging Face cache, Downloads, user-added paths
   machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp
   fit.py        what fits, from llama.cpp's own `llama-fit-params`
-  runner.py     starts/stops llama-server (chat, Live) on 127.0.0.1
+  runner.py     starts/stops llama-server (chat, the old Live page) on 127.0.0.1
+  live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
   probe.py      runs icecore-probe (trace, weights, diff, tokenize)
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
@@ -68,3 +69,24 @@ Windows `%LOCALAPPDATA%\icecore`, Linux `~/.local/share/icecore`; override with 
 <home>/logs/        start log, helper log, connection log
 <home>/data/        user notes, project logs, settings
 ```
+
+## Live mode's engine (helper/icecore/live.py)
+One `icecore-probe live` process while Live is switched on, none while it is off. The old Live page's llama-server
+(`runner.py`) and this engine never run at the same time: starting one stops the other.
+```
+POST /api/live/on      {id, args?}   a job: fit calculator (-c 8192) -> probe loads -> speed runs -> ready
+POST /api/live/off                   stops the process; answers {process_gone, pid, exit_code, state}
+GET  /api/live/state                 phase: off | loading | measuring | ready | writing | crashed; speeds; engine
+POST /api/live/ask     {messages | prompt, max, think, temp, seed, top}   409 unless ready; {answer: id, meta}
+GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the probe's own JSON line, then "end";
+                                     the browser's EventSource resumes after Last-Event-ID by itself
+GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file
+GET  /api/live/answers               finished answers, newest first (data/live/index.jsonl)
+```
+- Speeds: when Live is switched on, after a 32-token warm-up, the same 64-token answer is written 4 times, greedy,
+  alternating: twice with the request's `"watch": false` (the callback asks for nothing: Live off) and twice
+  watching the routers (Live on). Each speed is the mean of its two runs (both kept in `runs`), from the probe's
+  decode timings, `kind: measured`; `same_answer` says whether all four runs wrote the same words.
+- Answers are kept in `<home>/data/live/<id>.jsonl`: a header line (meta, request), then the probe's lines exactly
+  as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`).
+- If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).

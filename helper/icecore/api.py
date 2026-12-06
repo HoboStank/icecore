@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import diff, fit, netlog, runner
+from . import diff, fit, live, netlog, runner
 from .gguf import read_gguf, value_to_json
 
 BIG = 64
@@ -73,6 +73,8 @@ def register(app):
     logs = os.path.join(home, "logs")
     netlog.install(os.path.join(logs, "connections.log"))
     jobs = Jobs()
+    live_engine = live.Session(home)
+    app.live = live_engine
     paths_file = os.path.join(data_dir, "added-paths.json")
     state = {"models": None, "paths": {}, "headers": {}}
 
@@ -189,6 +191,7 @@ def register(app):
         args = b.get("args")
 
         def go(prog):
+            live_engine.off()     # one model on the card at a time
             a = args
             f = None
             if a is None:
@@ -225,6 +228,47 @@ def register(app):
         out = {"time": time.strftime("%H:%M:%S"), "server": runner.status(), "gpu": machine.gpu_live() if hasattr(machine, "gpu_live") else None}
         return out
     app.route("GET", "/api/live/metrics", live_metrics)
+
+    # ---- Live mode: the Live switch on Explore (icecore-probe live; see live.py) ----
+    def live_on(q, b):
+        p = path_of(b)
+        args = b.get("args") if isinstance(b.get("args"), dict) else None
+
+        def go(prog):
+            runner.stop()         # one model on the card at a time
+            return live_engine.on(p, llama_dir(), args=args)
+        return jobs.start("live-on", go)
+    app.route("POST", "/api/live/on", live_on)
+    app.route("POST", "/api/live/off", lambda q, b: live_engine.off())
+    app.route("GET", "/api/live/state", lambda q, b: live_engine.state())
+
+    def live_ask(q, b):
+        try:
+            return live_engine.ask(b)
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/ask", live_ask)
+
+    def live_stream(q, headers):
+        aid = q.get("answer")
+        if not live_engine.exists(aid):
+            raise KeyError("no such answer")
+        if q.get("from"):
+            start = int(q["from"])
+        elif headers.get("Last-Event-ID"):    # the browser reconnected: carry on after the last event it saw
+            start = int(headers["Last-Event-ID"]) + 1
+        else:
+            start = 0
+        return live_engine.follow(aid, start=start)
+    app.stream("/api/live/stream", live_stream)
+
+    def live_answer(q, b):
+        try:
+            return live_engine.answer(q.get("id"), start=int(q.get("from", 0)))
+        except KeyError:
+            return 404, {"error": "no such answer"}
+    app.route("GET", "/api/live/answer", live_answer)
+    app.route("GET", "/api/live/answers", lambda q, b: {"answers": live_engine.answers()})
 
     # ---- traces (icecore-probe) ----
     def trace(q, b):

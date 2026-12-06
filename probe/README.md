@@ -117,7 +117,10 @@ A request: `{"messages": [{"role", "content"}...]}` (rendered with `llama_chat_a
 top-p 0.95, temperature, then `"seed"`, default 1), `"top"` (next-word scores per step, default 5), `"read_picks"`
 (default true: stream the picks of the prompt's tokens too) and `"think"` (default true; false adds the empty
 `<think></think>` block llama-server's Qwen3 template adds for `enable_thinking: false`, when the model has that
-token). `{"quit": true}` ends it.
+token), and `"watch"` (default true; false runs this one request with the callback asking for nothing, so the engine
+never stops at a router and no picks are sent: the "Live off" speed, measured in the same loaded process; the
+`done` event says `"watched": false`). `{"quit": true}` ends it. At the end of stdin (the helper closed it, or
+died), it ends too.
 
 Events:
 
@@ -125,7 +128,7 @@ Events:
     {"event": "step", "phase": "read",  "pos", "token": {"id", "piece"}, "experts", "weights", ("out_norm")}
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
-    {"event": "done", "reason", "text", "prompt_how", "prompt_tokens", "reused_tokens",
+    {"event": "done", "reason", "watched", "text", "prompt_how", "prompt_tokens", "reused_tokens",
      "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
 

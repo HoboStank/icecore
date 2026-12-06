@@ -1052,7 +1052,7 @@ static std::string cmd_trace(const args_t & a) {
 // the page can light up the model while it works. One process keeps the model loaded and reads requests from stdin,
 // one JSON object per line:
 //   {"messages": [{"role": "user", "content": "..."}, ...], "max": 256, "think": false, "temp": 0, "seed": 1,
-//    "top": 5, "read_picks": true}         or  {"prompt": "<already rendered text>", ...}       or  {"quit": true}
+//    "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}  or  {"quit": true}
 // It answers with JSON lines: {"event": "ready", ...} once; then per request {"event": "step", ...} for every token
 // it reads or writes, and {"event": "done", ...}; or {"event": "error", ...}.
 
@@ -1353,6 +1353,11 @@ static std::string cmd_live(const args_t & a) {
             const bool read_picks = jr2 ? jr2->b : true;
             const jval * jth = req.get("think");
             const bool think = jth ? jth->b : true;
+            // "watch": false runs this request with the callback asking for nothing (the Live-off speed, measured in
+            // the same loaded process: the engine never stops at a router, and no picks are sent)
+            const jval * jw = req.get("watch");
+            const bool plain = a.plain || (jw && jw->k == jval::BOOL && !jw->b);
+            st.passive = plain && !a.plain;
 
             // the text: rendered with the model's chat template (llama.cpp's built-in templates), or as given
             std::string text, how;
@@ -1433,11 +1438,11 @@ static std::string cmd_live(const args_t & a) {
                 if (!st.bad.empty()) { const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
                 for (int k = 0; k < n; ++k) {
                     const int pos = (int) (i + k);
-                    if (read_picks && !a.plain) {
+                    if (read_picks && !plain) {
                         const std::string lj = layers_json(pos);
                         emit("{\"event\": \"step\", \"phase\": \"read\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
                              token_json(vocab, toks[pos]) + (lj.empty() ? "" : ", " + lj) + "}");
-                    } else if (!a.plain) {
+                    } else if (!plain) {
                         layers_json(pos);   // clears the record
                     }
                 }
@@ -1480,7 +1485,7 @@ static std::string cmd_live(const args_t & a) {
                 if (!st.bad.empty()) { llama_sampler_free(smpl); const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
                 cached.push_back(tok);
                 ++written;
-                const std::string lj = a.plain ? std::string() : layers_json(pos);
+                const std::string lj = plain ? std::string() : layers_json(pos);
                 next = next_top_json(vocab, llama_get_logits_ith(ctx, -1), n_vocab, topk);
                 const llama_token nt = llama_sampler_sample(smpl, ctx, -1);
                 emit("{\"event\": \"step\", \"phase\": \"write\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
@@ -1492,7 +1497,9 @@ static std::string cmd_live(const args_t & a) {
             const double write_wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
             llama_sampler_free(smpl);
             const int n_read = (int) (toks.size() - keep);
-            emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"text\": " + json_str(out_text) +
+            st.passive = false;
+            emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"watched\": " + (plain ? "false" : "true") +
+                 ", \"text\": " + json_str(out_text) +
                  ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
                  ", \"reused_tokens\": " + std::to_string(keep) +
                  ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(read_ms, 6) +
@@ -1503,6 +1510,7 @@ static std::string cmd_live(const args_t & a) {
                  "}, \"timing_is\": \"decode_ms: llama_decode plus synchronize only (the engine's work, with the callback "
                  "when it is on); wall_ms: also scoring the top next tokens, sampling and sending the lines\"}");
         } catch (const std::exception & e) {
+            st.passive = false;
             emit("{\"event\": \"error\", \"error\": " + json_str(e.what()) + "}");
         }
     }

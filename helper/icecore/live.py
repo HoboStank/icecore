@@ -1,0 +1,443 @@
+"""Live mode's engine: one `icecore-probe live` process, started when Live is switched on, stopped when it is off.
+
+    s = live.Session(home)
+    s.on(model_path, llama_dir)        # loads the model, then measures the writing speed with Live off and on
+    a = s.ask({"messages": [...]})     # starts an answer; its events arrive as the engine sends them
+    for item in s.follow(a["id"]):     # (index, event), or None while waiting (a keep-alive)
+        ...
+    s.answer(a["id"])                  # the whole answer, kept for replay (also on disk, after a restart)
+    s.off()                            # the process ends; no model in memory, nothing on the graphics card
+
+Every event is the probe's own JSON line, kept exactly as it was sent (`probe/README.md`, command `live`). Answers
+are kept in <home>/data/live/<id>.jsonl: a header line, then the events. A replay is that run's real picks.
+Speeds are the probe's own decode timings, measured on this machine; nothing here estimates anything.
+"""
+import atexit
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+from . import probe as probe_mod
+
+CTX = 8192                    # Live's context: room for a thinking answer; the fit calculator picks the rest
+MAX_DEFAULT = 1024            # new tokens per answer unless the page asks otherwise (a thinking model needs room)
+MAX_LIMIT = 4096
+TOP = 5                       # next-word scores per step
+SPEED_PROMPT = "Once upon a time, in a small village by the sea,"
+SPEED_TOKENS = 64
+MIN_SPEED_TOKENS = 16         # fewer written tokens than this: the speed is not given (too short to mean much)
+KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; older ones are read from disk
+TERMINAL = ("done", "error")
+
+# llama-fit-params' arguments that Live understands, and the probe's name for each
+_FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
+              "--n-cpu-moe": "--n-cpu-moe", "-ncmoe": "--n-cpu-moe", "-fa": "-fa", "--flash-attn": "-fa"}
+
+
+class LiveError(RuntimeError):
+    """Shown on the page in plain words."""
+
+
+def settings_from_fit(argv):
+    """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments)."""
+    out, i, unknown = {}, 0, []
+    while i < len(argv):
+        a = argv[i]
+        if a in _FIT_FLAGS and i + 1 < len(argv):
+            out[_FIT_FLAGS[a]] = argv[i + 1]
+            i += 2
+        else:
+            unknown.append(a)
+            i += 1
+    if unknown:
+        raise LiveError("llama.cpp's fit calculator chose settings Live can't use yet: " + " ".join(unknown))
+    if out.get("-ngl") in ("-1", "all", "auto"):
+        out["-ngl"] = "999"   # every layer on the card
+    return out
+
+
+def _now():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+class _Run:
+    """One request to the engine: an answer the page asked for, or a speed run."""
+
+    def __init__(self, kind, request, meta=None):
+        self.kind = kind
+        self.request = request
+        self.meta = meta or {}
+        self.events = []
+        self.state = "waiting"
+        self.file = None
+        self.fh = None            # open while the answer is written: the engine never waits on the disk
+
+
+class Session:
+    def __init__(self, home):
+        self.home = os.path.abspath(home)
+        self.dir = os.path.join(self.home, "data", "live")
+        self.index = os.path.join(self.dir, "index.jsonl")
+        self.log = os.path.join(self.home, "logs", "live-engine.log")
+        self.cv = threading.Condition()
+        self.proc = None
+        self.phase = "off"        # off, loading, measuring, ready, writing, stopped, crashed
+        self.ready = None         # the probe's ready event
+        self.model = None
+        self.args = None
+        self.speeds = None
+        self.error = None
+        self.since = None
+        self.cur = None           # the run the engine is working on
+        self.recent = {}          # answer id -> _Run, the last few
+        self.order = []
+        self.stopping = False
+        self.on_lock = threading.Lock()
+        atexit.register(self.off)
+
+    # ---- switching on and off ----
+    def on(self, model_path, llama_dir, args=None, progress=None):
+        """Start the engine on this model and measure both speeds. args: probe arguments (else from the fit calculator)."""
+        with self.on_lock:
+            self.off()
+            exe = probe_mod.find_probe(self.home)
+            if not exe:
+                raise LiveError("icecore-probe was not found, so Live can't run on this machine")
+            lib = probe_mod.find_llama_dir(self.home, exe) if not llama_dir or not os.path.isdir(llama_dir) else llama_dir
+            if not lib:
+                raise LiveError("llama.cpp's libraries were not found")
+            fit_used = None
+            if args is None:
+                from . import fit
+                f = fit.fit(lib, model_path, extra_args=("-c", str(CTX)))
+                if not f["ok"]:
+                    raise LiveError("llama.cpp's fit calculator found no settings that fit: " +
+                                    " ".join(f.get("notes", [])[-2:]))
+                args = settings_from_fit(f["argv"])
+                fit_used = {"argv": f["argv"], "notes": f.get("notes", [])[-3:]}
+            args = dict(args)
+            args.setdefault("-c", str(CTX))
+            cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib]
+            for k, v in args.items():
+                cmd += [k, str(v)]
+            env = dict(os.environ)
+            env["PATH"] = lib + os.pathsep + env.get("PATH", "")
+            if sys.platform != "win32":
+                env["LD_LIBRARY_PATH"] = lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            os.makedirs(os.path.dirname(self.log), exist_ok=True)
+            logf = open(self.log, "w", encoding="utf-8", errors="replace")
+            flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+            with self.cv:
+                self.phase, self.error, self.ready, self.speeds = "loading", None, None, None
+                self.model = {"path": os.path.abspath(model_path), "file": os.path.basename(model_path)}
+                self.args = {"probe": args, "fit": fit_used}
+                self.since = _now()
+                self.stopping = False
+                # stdin is a pipe: if the helper itself ever dies, the engine reads the end of it and stops too
+                self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=logf,
+                                             creationflags=flags, env=env)
+                proc = self.proc
+            logf.close()
+            threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+            with self.cv:
+                while self.ready is None and self.proc is proc and proc.poll() is None:
+                    self.cv.wait(1.0)
+                if self.ready is None:
+                    if self.proc is not proc:
+                        raise LiveError("Live was switched off while the model was loading")
+                    raise LiveError("the Live engine stopped while loading the model" + self._log_hint())
+                self.phase = "measuring"
+            try:
+                self.speeds = self._measure()
+            except LiveError as e:
+                self.speeds = {"error": str(e)}
+            with self.cv:
+                if self.proc is proc and proc.poll() is None:
+                    self.phase = "ready"
+                    self.cv.notify_all()
+            return self.state()
+
+    def off(self):
+        """Stop the engine. Waits until the process is gone."""
+        with self.cv:
+            proc, self.proc = self.proc, None
+            busy = self.cur is not None
+            self.stopping = True
+            if self.phase != "off":
+                self.phase = "off"
+            self.cv.notify_all()
+        out = {"was_running": bool(proc and proc.poll() is None)}
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    if busy:
+                        raise OSError("busy")        # it would finish the answer first: don't wait for that
+                    proc.stdin.write(b'{"quit": true}\n')
+                    proc.stdin.flush()
+                    proc.wait(10)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    proc.terminate()
+                    try:
+                        proc.wait(10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(10)
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            out.update(pid=proc.pid, exit_code=proc.returncode)
+        out["process_gone"] = proc is None or proc.poll() is not None
+        with self.cv:
+            if self.cur is not None:
+                self._finish(self.cur, {"event": "error", "error": "Live was switched off"})
+            self.ready = None
+        out["state"] = self.state()
+        return out
+
+    # ---- answers ----
+    def ask(self, body):
+        """Send one request. Returns the answer's meta at once; its events follow (follow(), answer())."""
+        req = {"max": max(1, min(int(body.get("max", MAX_DEFAULT)), MAX_LIMIT)), "top": int(body.get("top", TOP)),
+               "think": bool(body.get("think", False)), "read_picks": bool(body.get("read_picks", True))}
+        if body.get("temp"):
+            req["temp"] = float(body["temp"])
+            req["seed"] = int(body.get("seed", 1))
+        if body.get("messages"):
+            req["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+            question = next((m["content"] for m in reversed(req["messages"]) if m["role"] == "user"), "")
+        elif body.get("prompt") is not None:
+            req["prompt"] = str(body["prompt"])
+            question = req["prompt"]
+        else:
+            raise LiveError("an answer needs messages or a prompt")
+        aid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        meta = {"id": aid, "started": _now(), "model": dict(self.model or {}), "question": question[:300],
+                "settings": dict((self.args or {}).get("probe") or {}), "picks_are": "this run's picks"}
+        run = _Run("answer", req, meta)
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still writing the last answer"}.get(self.phase,
+                                                                                              "Live is not running"))
+            os.makedirs(self.dir, exist_ok=True)
+            run.file = os.path.join(self.dir, aid + ".jsonl")
+            run.fh = open(run.file, "w", encoding="utf-8", newline="\n")
+            run.fh.write(json.dumps({"icecore_live_answer": 1, "meta": meta, "request": req}, ensure_ascii=False) + "\n")
+            self.recent[aid] = run
+            self.order.append(aid)
+            while len(self.order) > KEEP_IN_MEMORY:
+                self.recent.pop(self.order.pop(0), None)
+            self.phase = "writing"
+            self._send(run)
+        return {"answer": aid, "meta": meta}
+
+    def follow(self, aid, start=0, wait=15.0):
+        """Yield (index, event) from `start` as the events arrive, None every `wait` seconds while there are none,
+        and stop after the answer's last event. A finished answer on disk is sent from its file."""
+        run = self.recent.get(aid)
+        if run is None:
+            for i, ev in enumerate(self.answer(aid)["events"]):
+                if i >= start:
+                    yield i, ev
+            return
+        i = start
+        while True:
+            with self.cv:
+                while i >= len(run.events) and run.state not in TERMINAL:
+                    if not self.cv.wait(wait):
+                        break
+                batch = run.events[i:]
+                ended = run.state in TERMINAL
+            if not batch and not ended:
+                yield None
+                continue
+            for ev in batch:
+                yield i, ev
+                i += 1
+            if ended and i >= len(run.events):
+                return
+
+    def answer(self, aid, start=0):
+        """A whole answer (meta, request, events from `start`), from memory or from its file."""
+        run = self.recent.get(aid)
+        if run is not None:
+            with self.cv:
+                return {"meta": run.meta, "request": run.request, "state": run.state, "events": run.events[start:],
+                        "n_events": len(run.events)}
+        path = self._path(aid)
+        with open(path, encoding="utf-8") as fh:
+            lines = [ln for ln in fh.read().splitlines() if ln.strip()]
+        head = json.loads(lines[0])
+        events = [json.loads(ln) for ln in lines[1:]]
+        last = events[-1]["event"] if events else None
+        return {"meta": head["meta"], "request": head.get("request"), "events": events[start:], "n_events": len(events),
+                "state": last if last in TERMINAL else "stopped"}
+
+    def exists(self, aid):
+        try:
+            self._path(aid)
+            return True
+        except KeyError:
+            return False
+
+    def _path(self, aid):
+        """An answer's file. Ids are made here (date-time-hex): anything else is refused, so no path can sneak in."""
+        if not isinstance(aid, str) or not aid or not all(c.isascii() and (c.isalnum() or c == "-") for c in aid):
+            raise KeyError("no such answer")
+        path = os.path.join(self.dir, aid + ".jsonl")
+        if aid not in self.recent and not os.path.isfile(path):
+            raise KeyError("no such answer")
+        return path
+
+    def answers(self):
+        """Finished answers kept on disk, newest first."""
+        out = []
+        try:
+            with open(self.index, encoding="utf-8") as fh:
+                for ln in fh:
+                    if ln.strip():
+                        out.append(json.loads(ln))
+        except (OSError, ValueError):
+            pass
+        return list(reversed(out))
+
+    def state(self):
+        with self.cv:
+            proc = self.proc
+            st = {"on": proc is not None and proc.poll() is None, "phase": self.phase, "since": self.since,
+                  "model": self.model, "settings": self.args, "speeds": self.speeds, "error": self.error,
+                  "pid": proc.pid if proc is not None and proc.poll() is None else None,
+                  "answer": self.cur.meta.get("id") if self.cur is not None and self.cur.kind == "answer" else None}
+            if self.ready:
+                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "load_ms")}
+        if self.phase in ("crashed",):
+            st["log_tail"] = self._tail(8)
+        return st
+
+    # ---- inside ----
+    def _send(self, run):
+        """Hand a run to the engine (the caller holds self.cv)."""
+        self.cur = run
+        run.state = "writing"
+        line = json.dumps(run.request, ensure_ascii=False) + "\n"
+        try:
+            self.proc.stdin.write(line.encode("utf-8"))
+            self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            self._finish(run, {"event": "error", "error": "the Live engine is not running"})
+            raise LiveError("the Live engine is not running") from None
+
+    def _finish(self, run, ev):
+        """The run's last event (the caller holds self.cv)."""
+        self._add(run, ev)
+
+    def _add(self, run, ev, raw=None):
+        run.events.append(ev)
+        if run.fh:
+            run.fh.write((raw if raw is not None else json.dumps(ev, ensure_ascii=False)) + "\n")
+        if ev.get("event") in TERMINAL:
+            run.state = ev["event"]
+            if run.fh:
+                run.fh.close()
+                run.fh = None
+            if self.cur is run:
+                self.cur = None
+                if self.phase == "writing":
+                    self.phase = "ready"
+            if run.kind == "answer" and run.file:
+                m = dict(run.meta, state=run.state, events=len(run.events), finished=_now())
+                if ev["event"] == "done":
+                    m.update(reason=ev.get("reason"), text=(ev.get("text") or "")[:300],
+                             prompt_tokens=ev.get("prompt_tokens"), read=ev.get("read"), write=ev.get("write"))
+                else:
+                    m["error"] = ev.get("error")
+                run.meta.update(m)
+                with open(self.index, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(m, ensure_ascii=False) + "\n")
+        self.cv.notify_all()
+
+    def _read(self, proc):
+        """The engine's stdout, one JSON event per line, routed to the run it belongs to."""
+        for raw in proc.stdout:
+            text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if not text.strip():
+                continue
+            try:
+                ev = json.loads(text)
+            except ValueError:
+                ev, text = {"event": "error", "error": "the engine sent a line that is not JSON: " + text[:200]}, None
+            with self.cv:
+                if ev.get("event") == "ready" and self.ready is None:
+                    self.ready = ev
+                    self.cv.notify_all()
+                elif self.cur is not None:
+                    self._add(self.cur, ev, text)
+        proc.wait()
+        with self.cv:
+            if self.cur is not None:
+                self._finish(self.cur, {"event": "error", "error": "the Live engine stopped (exit code %s)" % proc.returncode})
+            if self.proc is proc:      # it stopped by itself, not by off()
+                self.proc = None
+                self.phase = "crashed" if not self.stopping else "off"
+                self.error = "the Live engine stopped (exit code %s)%s" % (proc.returncode, self._log_hint())
+            self.cv.notify_all()
+
+    def _run_sync(self, request, timeout=600):
+        run = _Run("speed", request)
+        with self.cv:
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the speed run took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+        last = run.events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the speed run failed")
+        return last
+
+    def _measure(self):
+        """The writing speed on this machine with Live off (the engine never stops at a router) and on (it stops at
+        every router for every word), the same prompt and length, greedy: the two answers must be the same words."""
+        base = {"prompt": SPEED_PROMPT, "top": TOP, "read_picks": False}
+        self._run_sync(dict(base, max=32, watch=False))              # warm-up: the first decodes set up the kernels
+        runs = {"live_off": [], "live_on": []}
+        for _ in range(2):                                           # off, on, off, on: neither gets the warmer card
+            runs["live_off"].append(self._run_sync(dict(base, max=SPEED_TOKENS, watch=False)))
+            runs["live_on"].append(self._run_sync(dict(base, max=SPEED_TOKENS, watch=True)))
+        how = ("measured on this machine when Live was switched on: the same %d-token answer written 4 times, greedy, "
+               "2 with Live off and 2 with Live on, alternating; the mean of each pair; decode time only "
+               "(llama_decode), as icecore-probe reports it" % SPEED_TOKENS)
+        texts = {d["text"] for pair in runs.values() for d in pair}
+        out = {"measured_at": _now(), "prompt": SPEED_PROMPT, "how": how, "same_answer": len(texts) == 1,
+               "tokens": [d["write"]["tokens"] for pair in runs.values() for d in pair],
+               "runs": {k: [round(d["write"]["tok_s"], 1) for d in v] for k, v in runs.items()}}
+        for name, pair in runs.items():
+            n = min(d["write"]["tokens"] for d in pair)
+            if n < MIN_SPEED_TOKENS:
+                out[name] = {"value": None, "kind": "not-available",
+                             "why": "the model stopped after %d tokens, too few to time" % n}
+            else:
+                out[name] = {"value": round(sum(d["write"]["tok_s"] for d in pair) / len(pair), 1), "kind": "measured",
+                             "unit": "tokens/s", "how": how}
+        if out["live_off"]["value"] and out["live_on"]["value"]:
+            out["slowdown"] = {"value": round(out["live_off"]["value"] / out["live_on"]["value"], 2), "kind": "worked",
+                               "how": "live_off / live_on"}
+        return out
+
+    def _tail(self, n):
+        try:
+            with open(self.log, encoding="utf-8", errors="replace") as fh:
+                return fh.read().splitlines()[-n:]
+        except OSError:
+            return []
+
+    def _log_hint(self):
+        t = self._tail(3)
+        return (": " + " | ".join(t)) if t else ""
