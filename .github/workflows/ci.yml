@@ -21,6 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
+      # the tests read the built page (web/dist/index.html), so build it first
+      - name: build the pages
+        if: hashFiles('tools/build.py') != ''
+        run: uv run --no-project --python 3.12 python tools/build.py
       - name: tests (pytest)
         env:
           ICECORE_NET_TESTS: "1"
@@ -31,9 +35,6 @@ jobs:
           ICECORE_NET_TESTS: "1"
           GITHUB_TOKEN: ${{ github.token }}
         run: uv run --group dev pytest -v -s tests/test_scripts.py tests/test_pins.py
-      - name: build the pages
-        if: hashFiles('tools/build.py') != ''
-        run: uv run --no-project --python 3.12 python tools/build.py
       - name: private-word check (M0-2)
         run: uv run --no-project --python 3.12 python tools/check_forbidden.py
       - name: real-numbers check (M7-1)
