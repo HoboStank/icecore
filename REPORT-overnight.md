@@ -75,7 +75,9 @@ M6-1 and M6-2 (a 10-turn chat with live metrics) and M5-2 (the three comparisons
 
 ## What's left, and the next steps
 
-1. **CI (M0-4, then M1-4 Linux and M2-3).** Once Actions starts jobs on icecore-dev, push any commit (or use
+1. **CI (M0-4, then M1-4 Linux and M2-3).** Hobo's decision (6 Dec): the cause is GitHub billing for private repos,
+   and CI will run on the public repo, where Actions is free. So these three marks run when the code reaches the public
+   repo (M8), before the release is announced. Once Actions starts jobs there, push any commit (or use
    "Re-run all jobs"). `test.yml` runs the tests on Windows and Linux. `probe.yml` builds icecore-probe for Linux x64,
    runs `tokenize` against `llama-tokenize`, and does the headless Linux first run of `bash icecore-linux.sh` on the
    CPU path.
@@ -92,8 +94,8 @@ M6-1 and M6-2 (a 10-turn chat with live metrics) and M5-2 (the three comparisons
 
 ## Waiting on Hobo
 
-- **GitHub Actions** for private repos: check the Actions minutes and spending limit under Billing. This unblocks
-  M0-4, M2-3 and the Linux half of M1-4.
+- **GitHub Actions:** decided. CI runs on the public repo (free there), so M0-4, M2-3 and the Linux half of M1-4 run
+  at M8, before the release is announced.
 - **M7-4, the beginner test:** two to five newcomers, asked only with your yes, each get from the download to
   "Follow one word" on their own model in under 10 minutes, with no help.
 - **M7-5, testers:** another NVIDIA card, an AMD card (the Vulkan path) and a real Linux machine run M2-1, M4-2 and
