@@ -1,7 +1,7 @@
 "use strict";
 // Explore, level 1: the whole model as a stack of layer plates, drawn from the file's own block map.
 const MIXER_COLOR = { linear: "var(--lin)", attention: "var(--full)", none: "var(--faint)" };
-const layerColor = L => L.mixer === "attention" && L.window ? "#c9a27a" : MIXER_COLOR[L.mixer];
+const layerColor = L => L.mixer === "attention" && L.window ? "var(--win)" : MIXER_COLOR[L.mixer];
 
 function partBox(parent, { x, y, w, h = 44, label, sub, subKind, subHow, col, key, selected, href, tip }) {
   const g = S("g", { class: "click", "data-tip": tip || `<b>${esc(label)}</b><br>Click to read about it.` }, parent);
@@ -65,7 +65,7 @@ VIEWS.model = function (route) {
   const kinds = [];
   const cnt = f => M.layers.filter(f).length;
   if (cnt(L => L.mixer === "attention" && !L.window)) kinds.push([MIXER_COLOR.attention, cnt(L => L.mixer === "attention" && !L.window), "look-back (attention) layers", "attention"]);
-  if (cnt(L => L.mixer === "attention" && L.window)) kinds.push(["#c9a27a", cnt(L => L.mixer === "attention" && L.window), "look-back layers with a window", "attention"]);
+  if (cnt(L => L.mixer === "attention" && L.window)) kinds.push(["var(--win)", cnt(L => L.mixer === "attention" && L.window), "look-back layers with a window", "attention"]);
   if (cnt(L => L.mixer === "linear")) kinds.push([MIXER_COLOR.linear, cnt(L => L.mixer === "linear"), "fast-memory layers", "linear"]);
   if (cnt(L => L.mixer === "none")) kinds.push([MIXER_COLOR.none, cnt(L => L.mixer === "none"), "layers with no token mixer", "other"]);
   if (cnt(L => L.ffn === "experts")) kinds.push(["var(--exp)", cnt(L => L.ffn === "experts"), "layers with experts (green dot)", "experts"]);

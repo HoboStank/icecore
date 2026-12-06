@@ -1,7 +1,7 @@
 :root {
   --bg: #0c1924; --bg2: #13283a; --panel: #112434; --line: #24445a; --ink: #e6f3f9; --dim: #93b1c3; --faint: #2f4d62;
   --s0: #82c8e8; --s1: #a99bf0; --s2: #f2c27a; --s3: #f08fae;
-  --lin: #5b95e0; --full: #f0a866; --exp: #5fd3a0; --shared: #d6de7a; --ple: #b791ee; --out: #ee8fcf; --emb: #62d2c2;
+  --lin: #5b95e0; --full: #f0a866; --win: #fbe0c0; --exp: #5fd3a0; --shared: #d6de7a; --ple: #b791ee; --out: #ee8fcf; --emb: #62d2c2;
   --warn: #f06a82; --gold: #f2d07a;
   --s0-rgb: 130,200,232; --glow: #a8ecf7;
   --mono: ui-monospace, "Cascadia Code", Consolas, monospace;
