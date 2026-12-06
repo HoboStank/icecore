@@ -83,9 +83,22 @@ M6-1 and M6-2 (a 10-turn chat with live metrics) and M5-2 (the three comparisons
    CPU path.
 2. **M3-4:** done after the fix (see the rerun above). On a real 1366x768 laptop screen, check that zoom 0.7 still
    reads well. This is part of M7-4/M7-5.
-3. **Release fill (M8):** in `pins.json`, `icecore` (the helper archive) and `icecore-probe` (windows, linux) still
-   have `url` and `sha256` set to null, as they should until there is a release. Once the release assets exist, fill
-   in GitHub's digests and run `python scripts/sync_pins.py`. The tests check both values are filled in together.
+3. **Release (M8). Rehearsed on 6 Dec; it works on Windows.** `python tools/make_release.py OUT` builds
+   `icecore-app.tar.gz` and `icecore-probe-windows-x64.zip`, and two builds give the same bytes. A clean first run
+   took 29 s. It used only those files, served from a local stand-in for the release, plus the pinned uv and
+   llama.cpp downloads, with no code folder. Every file passed its sha256 check, and icecore then worked end to end:
+   pages, real weights, fit, a trace with the installed probe, a load, a chat and the metrics. The exact steps, once
+   Hobo says yes:
+   1. Push to the public repo. CI runs the Windows and Linux tests and builds `icecore-probe-linux-x64.tar.gz`.
+   2. Run `python tools/build.py`, then `python tools/make_release.py dist`, then make the GitHub release from
+      those files and the Linux probe archive.
+   3. Put each file's release URL and GitHub's digest into `pins.json` (`icecore`, `icecore-probe`), then run
+      `python scripts/sync_pins.py`. Check that the digests equal `dist/SHA256SUMS`.
+   4. Attach the two start scripts to the release. Run one clean first run from the real release on Windows, and
+      let CI do the same on Linux.
+   5. Then announce.
+   Risk to watch: llama.cpp's own build and the probe both need Microsoft's C++ runtime, which neither ships. A PC
+   without it would fail when loading; M7-5's testers should include one fresh Windows install.
 4. **Not decoded yet:** the IQ1, IQ2 and IQ3 quant types and TQ1_0. Their tables still show, but the neuron and
    storage pages say they can't decode them. Done today: F32, F16, BF16, Q4_0 to Q8_0, Q2_K to Q6_K, MXFP4, IQ4_NL,
    IQ4_XS, TQ2_0.

@@ -1,0 +1,145 @@
+"""Build the release files the start scripts download: the helper with its pages, and icecore-probe.
+
+    python tools/make_release.py OUT_DIR                     build the archives, write SHA256SUMS
+    python tools/make_release.py OUT_DIR --rehearse URL      also write rehearsal start scripts whose helper and
+                                                             probe pins point at URL (a local stand-in for the
+                                                             GitHub release); the real scripts are not changed
+
+The archives are the same byte for byte on every build of the same files: sorted names, fixed times, no owner, gzip
+without a time stamp. That way a sha256 published at release time can be checked again from the source.
+
+What goes in:
+  icecore-app.tar.gz             icecore-app/helper/ (no caches), web/dist/, pyproject.toml, pins.json, LICENSE,
+                                 README.md: the same files the start script copies from a checkout
+  icecore-probe-windows-x64.zip  icecore-probe.exe (from probe/build) and LICENSE; it uses llama.cpp's own
+                                 libraries from the install folder
+The Linux probe archive is built by CI on Linux; this tool says so when it is missing.
+"""
+import gzip
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import zipfile
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import sync_pins  # noqa: E402
+
+FIXED = 1767225600  # 2026-01-01 00:00 UTC: a fixed time for every archive entry
+APP_TOP = "icecore-app"
+
+
+def _app_files():
+    out = []
+    for base in ("helper", os.path.join("web", "dist")):
+        for dp, dns, fns in os.walk(os.path.join(ROOT, base)):
+            dns[:] = sorted(d for d in dns if d != "__pycache__")
+            for fn in sorted(fns):
+                if fn.endswith((".pyc", ".pyo")):
+                    continue
+                full = os.path.join(dp, fn)
+                out.append((os.path.relpath(full, ROOT).replace("\\", "/"), full))
+    for fn in ("pyproject.toml", "pins.json", "LICENSE", "README.md"):
+        out.append((fn, os.path.join(ROOT, fn)))
+    return sorted(out)
+
+
+def build_app(out_dir):
+    if not os.path.isfile(os.path.join(ROOT, "web", "dist", "index.html")):
+        raise SystemExit("web/dist/index.html is missing: run python tools/build.py first")
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tf:
+        dirs = set()
+        for rel, full in _app_files():
+            parts = rel.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                d = "/".join(parts[:i])
+                if d not in dirs:
+                    dirs.add(d)
+                    ti = tarfile.TarInfo(f"{APP_TOP}/{d}")
+                    ti.type, ti.mode, ti.mtime = tarfile.DIRTYPE, 0o755, FIXED
+                    tf.addfile(ti)
+            with open(full, "rb") as fh:
+                data = fh.read()
+            ti = tarfile.TarInfo(f"{APP_TOP}/{rel}")
+            ti.size, ti.mode, ti.mtime = len(data), 0o644, FIXED
+            tf.addfile(ti, io.BytesIO(data))
+    path = os.path.join(out_dir, "icecore-app.tar.gz")
+    with open(path, "wb") as fh, gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0, compresslevel=9) as gz:
+        gz.write(raw.getvalue())
+    return path
+
+
+def build_probe_windows(out_dir):
+    exe = os.path.join(ROOT, "probe", "build", "icecore-probe.exe")
+    if not os.path.isfile(exe):
+        print("icecore-probe.exe is not built (probe\\build-windows.cmd): no Windows probe archive")
+        return None
+    path = os.path.join(out_dir, "icecore-probe-windows-x64.zip")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for name, full in (("icecore-probe.exe", exe), ("LICENSE", os.path.join(ROOT, "LICENSE"))):
+            zi = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type, zi.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            with open(full, "rb") as fh:
+                zf.writestr(zi, fh.read())
+    return path
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def rehearsal_scripts(out_dir, base_url, built):
+    """Copies of the start scripts with the helper and probe pins pointing at base_url."""
+    pins = sync_pins.load_pins()
+    base_url = base_url.rstrip("/")
+    for key, path in built.items():
+        if key == "app":
+            a = pins["icecore"]
+        else:
+            a = pins["icecore-probe"][key.split("-", 1)[1]]
+        a["url"] = f"{base_url}/{os.path.basename(path)}"
+        a["sha256"] = sha256(path)
+    for system, name in sync_pins.SCRIPTS.items():
+        with open(os.path.join(ROOT, name), "rb") as fh:
+            text = fh.read().decode("utf-8")
+        new = sync_pins.apply(text, pins, system)
+        out = os.path.join(out_dir, "rehearse-" + name)
+        with open(out, "wb") as fh:
+            fh.write(new.encode("utf-8"))
+        print(f"rehearsal script: {out}")
+
+
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 2
+    out_dir = os.path.abspath(argv[0])
+    os.makedirs(out_dir, exist_ok=True)
+    built = {"app": build_app(out_dir)}
+    p = build_probe_windows(out_dir)
+    if p:
+        built["probe-windows"] = p
+    print("icecore-probe-linux-x64.tar.gz is built by CI on Linux (not here)")
+    sums = {os.path.basename(v): sha256(v) for v in built.values()}
+    with open(os.path.join(out_dir, "SHA256SUMS"), "w", encoding="utf-8", newline="\n") as fh:
+        for n, s in sorted(sums.items()):
+            fh.write(f"{s}  {n}\n")
+    for n, s in sorted(sums.items()):
+        print(f"{s}  {n}  {os.path.getsize(os.path.join(out_dir, n)):,} bytes")
+    if "--rehearse" in argv:
+        rehearsal_scripts(out_dir, argv[argv.index("--rehearse") + 1], built)
+    with open(os.path.join(out_dir, "release.json"), "w", encoding="utf-8") as fh:
+        json.dump({"files": sums}, fh, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
