@@ -19,7 +19,7 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   finder.py     finds GGUF files: Ollama store, LM Studio, Hugging Face cache, Downloads, user-added paths
   machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp
   fit.py        what fits, from llama.cpp's own `llama-fit-params`
-  runner.py     starts/stops llama-server (chat, the old Live page) on 127.0.0.1
+  runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
   probe.py      runs icecore-probe (trace, weights, diff, tokenize)
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
@@ -71,8 +71,10 @@ Windows `%LOCALAPPDATA%\icecore`, Linux `~/.local/share/icecore`; override with 
 ```
 
 ## Live mode's engine (helper/icecore/live.py)
-One `icecore-probe live` process while Live is switched on, none while it is off. The old Live page's llama-server
-(`runner.py`) and this engine never run at the same time: starting one stops the other.
+One `icecore-probe live` process while Live is switched on, none while it is off. Switching Live on stops any
+llama-server that `runner.py` started, so the two never share the card. Live has no page of its own since Live step
+5: the old `#/live` address (old links) opens Explore's whole model and switches Live on, without adding a back-button
+entry; without the helper it says what Live needs.
 ```
 POST /api/live/on      {id, args?}   a job: fit calculator (-c 8192) -> probe loads -> speed runs -> ready
 POST /api/live/off                   stops the process; answers {process_gone, pid, exit_code, state}

@@ -32,9 +32,20 @@ VIEWS.help = function () {
       page shows the count.</p></div>`;
   showInfo({ key: "model", title: "icecore in one minute", chip: "start here",
     plain: `Start it with the script. On Start, pick one of your models (or add a file). Then explore it
-      from the whole model down to one neuron, follow one word through it, see how its numbers are stored, chat with it on Live, and
-      compare your fine-tune with its starting model on Your project.`,
+      from the whole model down to one neuron, follow one word through it, see how its numbers are stored, switch Live on and watch it
+      work as it writes, and compare your fine-tune with its starting model on Your project.`,
     why: `This version explains <span data-nonum="name">Llama, Qwen 2 / 2.5 / 3 (and the Qwen 3 mixture of experts), Gemma 3, Phi and Qwen4</span>. Any other GGUF opens
       too: every table is shown, and parts icecore can't explain yet say so.`,
+    extra: `<h3>Live</h3>
+      <p>Live is a switch at the top of Explore. Switch it on and ask the model something: each word it writes climbs the
+      model, and every layer lights up the experts its router really picked for that word. Pause on a word and open a layer,
+      its experts or one expert to see what that word did there. Every answer is kept on your PC, so you can replay it.</p>
+      <p><b>Why is it slower?</b> To show each router's choice, the engine stops at every router, for every word, so icecore can
+      read what it picked. A model with experts writes about half as fast; a model without experts barely slows down. The
+      answer is word for word the same either way, and the bar at the bottom shows both speeds, measured on your PC.</p>
+      <p><b>Did you know?</b> How words are grouped on the graphics card can change a pick. The card adds the same numbers in a
+      different order, and a router's last pick is often a near tie, so it can flip. A replay shows <i>that run's</i> picks;
+      Follow one word, which reads the whole text at once, picks differently at about one layer in five for each word. Both
+      are real.</p>`,
     buttons: [["Start: your machine", "#/start"], ["Explore", "#/model"]] });
 };

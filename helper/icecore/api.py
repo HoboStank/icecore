@@ -180,54 +180,14 @@ def register(app):
         return dequant.read_block(gf, q["t"], int(q.get("i", 0)))
     app.route("GET", "/api/block", block)
 
-    # ---- llama.cpp's fit calculator, chat server ----
+    # ---- llama.cpp's fit calculator ----
     def fit_job(q, b):
         p = path_of(b)
         return jobs.start("fit", lambda prog: fit.fit(llama_dir(), p))
     app.route("POST", "/api/fit", fit_job)
 
-    def live_start(q, b):
-        p = path_of(b)
-        args = b.get("args")
-
-        def go(prog):
-            live_engine.off()     # one model on the card at a time
-            a = args
-            f = None
-            if a is None:
-                f = fit.fit(llama_dir(), p)
-                if not f["ok"]:
-                    raise RuntimeError("llama.cpp's fit calculator found no settings that fit: " + " ".join(f.get("notes", [])[-2:]))
-                a = f["argv"]
-            st = runner.start(llama_dir(), p, a, logs)
-            st["fit"] = f
-            return st
-        return jobs.start("load", go)
-    app.route("POST", "/api/live/start", live_start)
-    app.route("POST", "/api/live/stop", lambda q, b: runner.stop())
-    app.route("GET", "/api/live/status", lambda q, b: runner.status())
-
-    CHAT_MAX_TOKENS = 2048    # a thinking model can spend hundreds of tokens before it answers
-
-    def chat(q, b):
-        msgs = [{"role": m["role"], "content": m["content"]} for m in b["messages"]]
-        body = {"messages": msgs, "max_tokens": int(b.get("max_tokens", CHAT_MAX_TOKENS)), "temperature": b.get("temperature", 0.7),
-                "stream": False}
-        if not b.get("think", False):
-            # Models that think before answering (Qwen3 and others) answer straight away. Templates without this
-            # switch ignore it. With think on, llama-server returns the thinking in reasoning_content.
-            body["chat_template_kwargs"] = {"enable_thinking": False}
-        t0 = time.time()
-        r = runner.call("/v1/chat/completions", body)
-        r["icecore_wall_seconds"] = round(time.time() - t0, 3)
-        return r
-    app.route("POST", "/api/live/chat", chat)
-
-    def live_metrics(q, b):
-        from . import machine
-        out = {"time": time.strftime("%H:%M:%S"), "server": runner.status(), "gpu": machine.gpu_live() if hasattr(machine, "gpu_live") else None}
-        return out
-    app.route("GET", "/api/live/metrics", live_metrics)
+    # (The old Live page's chat server routes, /api/live/start|stop|status|chat|metrics, went with that page in Live
+    # step 5: Live is the switch on Explore now. runner.py stays for tools/check_fit_load.py.)
 
     # ---- Live mode: the Live switch on Explore (icecore-probe live; see live.py) ----
     def live_on(q, b):

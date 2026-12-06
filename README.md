@@ -56,12 +56,24 @@ window, delete that folder and the icecore shortcut on your desktop (on Linux al
 | Page | What it shows |
 |---|---|
 | Start | your machine (measured) and the models on it, and whether each fits, from llama.cpp's own fit calculator |
-| Explore | the whole model, then a layer, a part, an expert, and one neuron's real weights |
+| Explore | the whole model, then a layer, a part, an expert, and one neuron's real weights; with Live on, the parts the model really uses light up as it writes |
 | Follow one word | your words traced through the model on your PC: each layer's output, the experts the router picked, the next-word scores |
 | How it's stored | one real block of your file, decoded byte by byte, with the rounding step of every number |
 | Your project | your file compared with its starting model, table by table; a LoRA adapter's targets |
-| Live | chat through llama.cpp's own server, with its speeds and your card's memory, every second |
 | Quiz | questions built from your model's own file |
+
+### Live
+
+Live is a switch at the top of Explore. Switch it on, ask the model something, and watch: each word it writes
+climbs the model, and every layer lights up the experts its router really picked for that word. Pause on any word
+and open a layer, its experts or one expert to see what that word did there. Every answer is kept on your PC, so
+you can replay it word by word later.
+
+Live makes the model write more slowly. To show you each router's choice, the engine pauses at every router, for
+every word, so icecore can read what it picked. The answer is word for word the same either way. The bar at the
+bottom shows both speeds, measured on your PC when you switch Live on. On an RTX 5090, Qwen3 30B A3B (48 routers)
+wrote about 345 tokens a second with Live off and about 190 with Live on; a small model without experts slowed
+down by only 2 to 4%. Switching Live off unloads the model.
 
 ## Help make it better
 
