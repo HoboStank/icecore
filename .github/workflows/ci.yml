@@ -2,8 +2,13 @@
 # and a headless first run of the Linux start script that loads a test model on the CPU path (M2-3).
 name: ci
 
+# A version's tag is pushed before its files are up, so tags don't start this. Publishing the release does: by then the
+# files are there, and everything below runs on them.
 on:
   push:
+    branches: ["**"]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -41,8 +46,35 @@ jobs:
         if: hashFiles('tools/check_real.py') != ''
         run: uv run --no-project --python 3.12 python tools/check_real.py
 
+  # The start scripts download the files pinned in pins.json. While a version is prepared in a private copy of this repo,
+  # those files aren't public yet: the two start-script jobs are then skipped. Anywhere else a missing file is a failure.
+  files:
+    name: are the pinned icecore files public?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.look.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        env:
+          MAY_SKIP: ${{ github.event_name == 'push' && github.event.repository.private }}
+        run: |
+          ready=true
+          for url in $(jq -r '.icecore.url, ."icecore-probe".windows.url, ."icecore-probe".linux.url | values' pins.json); do
+            code=$(curl -sIL --retry 3 -o /dev/null -w '%{http_code}' "$url" || true)
+            echo "$code $url"
+            if [ "$code" = 404 ] && [ "$MAY_SKIP" = true ]; then ready=false; fi
+          done
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          if [ "$ready" = false ]; then
+            echo "::notice::The pinned files aren't public yet, so the start scripts were NOT tested. They run when the release is published."
+          fi
+
   start-linux:
     name: start script, Linux headless, CPU path (M2-3)
+    needs: files
+    if: needs.files.outputs.ready == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -111,6 +143,8 @@ jobs:
 
   start-windows:
     name: start script, Windows, no card (Vulkan check then CPU)
+    needs: files
+    if: needs.files.outputs.ready == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
