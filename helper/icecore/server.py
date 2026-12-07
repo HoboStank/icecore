@@ -143,9 +143,11 @@ def make_handler(app):
             self._dispatch("GET")
 
         def do_POST(self):
-            # pages only: refuse cross-site posts (a web page elsewhere can't drive the helper)
+            # the helper's own pages only: refuse posts from any other page, also one that another program on this PC
+            # serves. The port is the one the helper really got (serve() takes the next free one if it has to).
             origin = self.headers.get("Origin")
-            if origin and not origin.startswith(("http://127.0.0.1:", "http://localhost:")):
+            port = self.server.server_address[1]
+            if origin and origin not in (f"http://127.0.0.1:{port}", f"http://localhost:{port}"):
                 self._drain()
                 return self._send(403, {"error": "cross-site request refused"})
             self._dispatch("POST")
