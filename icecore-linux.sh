@@ -402,7 +402,8 @@ rm -rf -- "$DL"
 SELF=$(readlink -f -- "$0" 2>/dev/null || echo "$0")
 if [ "$SELF" != "$IC_HOME/icecore-linux.sh" ] && [ -f "$SELF" ]; then cp -f -- "$SELF" "$IC_HOME/icecore-linux.sh"; fi
 if [ "${ICECORE_NO_SHORTCUT:-}" != "1" ] && [ ! -f "$IC_HOME/data/shortcut.txt" ]; then
-    PYTHONPATH="$APP/helper" "$UVEXE" run --offline --no-project --python 3.12 python -m icecore.shortcut \n        --home "$IC_HOME" --script "$IC_HOME/icecore-linux.sh" --icon "$APP/helper/icecore/icons/icecore.png" >>"$LOG" 2>&1
+    PYTHONPATH="$APP/helper" "$UVEXE" run --offline --no-project --python 3.12 python -m icecore.shortcut \
+        --home "$IC_HOME" --script "$IC_HOME/icecore-linux.sh" --icon "$APP/helper/icecore/icons/icecore.png" >>"$LOG" 2>&1
     if [ -f "$IC_HOME/data/shortcut.txt" ]; then
         say "  Added icecore to your applications menu (and your desktop, if you have one)."
     else

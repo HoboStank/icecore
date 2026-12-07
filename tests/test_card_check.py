@@ -18,7 +18,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.path.join(ROOT, "helper"))
 import sync_pins  # noqa: E402
-from icecore import cardcheck, live, probe  # noqa: E402
+from icecore import cardcheck, live, probe, shortcut  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
 SYSTEM = "windows" if WINDOWS else "linux"
@@ -33,6 +33,8 @@ class Stub {
   static int Main(string[] a) {
     string me = Process.GetCurrentProcess().MainModule.FileName, dir = Path.GetDirectoryName(me);
     string name = Path.GetFileNameWithoutExtension(me).ToLower(), how = Environment.GetEnvironmentVariable("STUB_CHECK") ?? "pass";
+    if (name == "uv" && Array.IndexOf(a, "icecore.shortcut") >= 0) {
+      File.WriteAllText(Environment.GetEnvironmentVariable("STUB_COUNT") + ".shortcut", string.Join("\n", a)); return 0; }
     if (name == "uv") { if (Array.IndexOf(a, "icecore") >= 0) Console.WriteLine("HELPER STARTED"); return 0; }
     if (name == "llama-server") { Console.Write(File.ReadAllText(Path.Combine(dir, "devices.txt"))); return 0; }
     if (name != "icecore-probe") return 0;
@@ -51,7 +53,7 @@ class Stub {
 STUB_SH = r"""#!/usr/bin/env bash
 dir=$(dirname "$(readlink -f "$0")"); how=${STUB_CHECK:-pass}
 case "$(basename "$0")" in
-  uv) case " $* " in *" icecore "*) echo "HELPER STARTED" ;; esac; exit 0 ;;
+  uv) case " $* " in *" icecore.shortcut "*) printf '%s\n' "$@" >"$STUB_COUNT.shortcut" ;; *" icecore "*) echo "HELPER STARTED" ;; esac; exit 0 ;;
   llama-server) cat "$dir/devices.txt"; exit 0 ;;
   icecore-probe) ;;
   *) exit 0 ;;
@@ -261,6 +263,19 @@ def test_asking_for_vulkan_without_a_card_downloads_once(ic):
     assert ic.build() == "cpu"
     out = ic.start(ICECORE_BACKEND="vulkan")
     assert "already set up" in out and "Downloading" not in out, out
+
+
+def test_the_shortcut_command_really_makes_one(ic, monkeypatch):
+    """1.0.0's Linux script passed a stray "n" here, so no shortcut was ever made."""
+    ic.start(ICECORE_NO_SHORTCUT="")
+    sent = (ic.tmp / "count.txt.shortcut").read_text(encoding="utf-8").splitlines()
+    (ic.tmp / "desk").mkdir()
+    monkeypatch.setenv("ICECORE_DESKTOP", str(ic.tmp / "desk"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(ic.tmp / "share"))
+    monkeypatch.delenv("ICECORE_NO_SHORTCUT", raising=False)
+    assert shortcut.main(sent[sent.index("icecore.shortcut") + 1:]) == 0
+    assert (ic.tmp / "desk" / ("icecore.lnk" if WINDOWS else "icecore.desktop")).is_file()
+    assert (ic.home / "data" / "shortcut.txt").is_file()
 
 
 # ---------- what the pages say ----------
