@@ -15,6 +15,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 - An icecore that is already set up gets the same test at its next start, once, and switches to Vulkan if it fails.
 - When llama.cpp gives up on the card, Follow one word and Live say so in plain words, with how to switch, instead of
   "not JSON", a crash dump or "Live was switched off".
+- Busy, temperature and used-memory readings for Quadro cards — and any NVIDIA card whose llama.cpp name
+  drops the "NVIDIA" brand (a Quadro RTX 4000 is listed as just "Quadro RTX 4000"). The machine read only
+  asked NVML about cards with "nvidia" in their name, so those cards never got their NVML readings; NVML
+  is now asked whenever a card is present, and its cards are matched by name as before.
 
 ### Changed
 
