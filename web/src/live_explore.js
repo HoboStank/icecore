@@ -523,12 +523,13 @@ function lxWoken(upto) {
 function lxDecorate(svg) {
   if (!lxLit() || !MODEL_GEOM || MODEL_GEOM.svg !== svg) return;
   svg.classList.add("lx");
-  const { x0, d, yOf, n } = MODEL_GEOM;
+  const { x0, d, yOf, outY } = MODEL_GEOM;
   S("g", { id: "lx-spots" }, svg);
   const mk = S("g", { id: "lx-mark", "data-nonum": "label" }, svg);
   S("path", { d: `M${x0 - 34},${yOf(0)} l-10,-6 v12 z`, fill: "var(--glow)" }, mk);
   S("text", { id: "lx-word", x: x0 - 50, y: yOf(0) + 4, "text-anchor": "end", class: "lbl", fill: "var(--glow)" }, mk);
-  S("g", { id: "lx-next", transform: `translate(${x0 + MODEL_GEOM.w + d + 14}, ${yOf(n - 1) - d / 2 - 8})`, "data-nonum": "label" }, svg);
+  // four lines of small text, above the line that leaves the top layer: free on every model, however many layers it has
+  S("g", { id: "lx-next", transform: `translate(${x0 + MODEL_GEOM.w + d + 14}, ${outY - 60})`, "data-nonum": "label" }, svg);
   $$(".plate", svg).forEach(g => g.addEventListener("mouseover", () => {
     const il = +g.dataset.il;
     g.setAttribute("data-tip", lxPlateTip(il));

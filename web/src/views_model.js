@@ -19,7 +19,8 @@ VIEWS.model = function (route) {
   const x0 = 440, w = 360, d = 80, base = 800;
   const step = Math.min(24, 680 / Math.max(n, 1)), thick = clamp(step * 0.42, 3, 9);
   const yOf = il => base - il * step;
-  MODEL_GEOM = { svg, n, x0, w, d, thick, yOf };   // Live mode draws its lights on these plates (live_explore.js)
+  const outY = 100;   // the line from the top layer to the final norm runs at this height
+  MODEL_GEOM = { svg, n, x0, w, d, thick, yOf, outY };   // Live mode draws its lights on these plates (live_explore.js)
 
   TL(svg, { x: 30, y: 40, class: "lbl", "font-size": 22, text: M.name });
   T(svg, { x: 30, y: 62, class: "sub", text: `${M.arch} · ${fmtBytes(M.fileBytes)} · ${n} layers` }, "read",
@@ -33,7 +34,7 @@ VIEWS.model = function (route) {
   if (emb) partBox(svg, { x: 30, y: 712, w: 290, label: "Token embedding table", sub: `${emb.shape.map(fmt).join(" × ")} · ${emb.type}`, subKind: "read", subHow: "token_embd.weight in the tensor table", col: "var(--emb)", key: "embed", selected: sel === "embed" });
   for (const y of [832, 772]) S("path", { d: `M175,${y} v-16`, stroke: "var(--dim)", "stroke-width": 2 }, svg);
   S("path", { d: `M320,736 H${x0 - 30} V${yOf(0) + 3} H${x0}`, fill: "none", stroke: "var(--emb)", "stroke-width": 3 }, svg);
-  S("path", { d: `M${x0 + w + d / 2},${yOf(n - 1) - d / 2} V100 H1060`, fill: "none", stroke: "var(--s0)", "stroke-width": 3 }, svg);
+  S("path", { d: `M${x0 + w + d / 2},${yOf(n - 1) - d / 2} V${outY} H1060`, fill: "none", stroke: "var(--s0)", "stroke-width": 3 }, svg);
 
   for (let il = 0; il < n; il++) {
     const L = M.layers[il], y = yOf(il), col = layerColor(L);
