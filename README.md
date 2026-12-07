@@ -22,8 +22,8 @@ is shown, and the parts icecore can't explain yet say so.
 *The 6 minute tutorial: setting it up from scratch and every page (mp4, 40 MB: click to download it). The voice is
 a clone of mine, made locally on my PC. It still needs a touch-up, so bear with me; the captions are correct.*
 
-> Status: version 1.0.0, the first release. Windows and Linux. Mac comes later. It has been tested on one PC so far, so
-> see "Tested so far" below, and please tell us how it goes on yours.
+> Status: version 1.0.1, which fixes bugs in the first release. Windows and Linux. Mac comes later. It has been tested on
+> two PCs so far, so see "Tested so far" below, and please tell us how it goes on yours.
 
 ## Start it
 
@@ -71,19 +71,23 @@ window, delete that folder and the icecore shortcut on your desktop (on Linux al
 
 ## Tested so far
 
-icecore is new and has been tested on one PC: Windows 11 with an NVIDIA RTX 5090 (llama.cpp's CUDA build), and
-llama.cpp's CPU-only build on the same PC. Models from 7 families opened, loaded and answered: Llama, Qwen 2 / 2.5,
-Qwen 3, the Qwen 3 mixture of experts, Gemma 3, Phi and Qwen4.
+icecore is new and has been tested on two PCs:
 
-Not tested yet, and what this release is for:
+- Windows 11 with an NVIDIA RTX 5090: llama.cpp's CUDA, Vulkan and CPU builds, and the CUDA and CPU builds in Ubuntu
+  24.04 under WSL. Models from 7 families opened, loaded and answered: Llama, Qwen 2 / 2.5, Qwen 3, the Qwen 3 mixture
+  of experts, Gemma 3, Phi and Qwen4.
+- A tester's Linux PC (Ubuntu 26.04) with a Quadro RTX 4000, on version 1.0.0: the Vulkan and CPU builds worked, the CUDA
+  build crashed on the first word (issue #4). That is why 1.0.1 tests the CUDA build on your card before using it.
+
+Known limit: for a model much bigger than your card's memory, llama.cpp's fit calculator can choose settings that Live
+can't use yet. Live then says so and doesn't start (issue #5).
+
+Not tested yet, and where you can help:
 
 - AMD and Intel cards (icecore uses llama.cpp's Vulkan build for them),
-- older NVIDIA cards and other drivers,
-- a real Linux PC with a graphics card (Linux has only run on the CPU, in Ubuntu 24.04 under WSL on the same PC),
+- other NVIDIA cards and drivers, above all the older ones,
 - a fresh Windows without Microsoft's C++ runtime (icecore checks for it and says what to get, but no fresh PC has
-  tried it yet),
-- Live on a card with much less memory than the model needs (llama.cpp's fit calculator picks settings that put
-  part of the model in RAM; slower, but it should work).
+  tried it yet).
 
 **To test it on your card:** go to **Issues > New issue > Tester: my card**. The form has the steps (about 15
 minutes) and is mostly tick boxes. One card, one issue: if your card already has one, add a comment there instead.

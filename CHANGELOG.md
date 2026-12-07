@@ -7,6 +7,8 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+## [1.0.1] - not released yet
+
 ### Fixed
 
 - NVIDIA cards that llama.cpp's CUDA build lists but can't run on (issue #4: RTX 20, GTX 16 and Quadro RTX cards with a
@@ -21,6 +23,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   is now asked whenever a card is present, and its cards are matched by name as before.
 - The Linux start script now really adds icecore to the applications menu and the desktop. A typo in 1.0.0 stopped it.
 - icecore-probe only loads llama.cpp's libraries from icecore's own folders. On Linux, 1.0.0's also looked outside them.
+- The helper takes requests that change something (switching Live on or off, for example) from its own pages only. In
+  1.0.0, a page served by another program on the same PC could send them too.
+- Live: on the whole-model page, the next-word chances now have their own space. On many models the line to the final
+  norm ran through them, or they ran into the boxes on the right.
 
 ### Changed
 
