@@ -373,7 +373,7 @@ def read_gpus(llama_dir=None):
             g["nvml_index"] = match["index"]
         else:
             why = (f"NVML did not answer: {nv_err or 'card not found'}"
-                   if _is_nvidia(d) or nv else
+                   if _is_nvidia(d) else
                    "NVML is NVIDIA's library, so busy and temperature are only read on NVIDIA cards")
             for k in ("busy_pct", "temp_c", "used_mib"):
                 g[k] = not_available(why)
