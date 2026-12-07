@@ -20,6 +20,7 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   asked NVML about cards with "nvidia" in their name, so those cards never got their NVML readings; NVML
   is now asked whenever a card is present, and its cards are matched by name as before.
 - The Linux start script now really adds icecore to the applications menu and the desktop. A typo in 1.0.0 stopped it.
+- icecore-probe only loads llama.cpp's libraries from icecore's own folders. On Linux, 1.0.0's also looked outside them.
 
 ### Changed
 

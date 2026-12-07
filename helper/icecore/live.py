@@ -134,7 +134,7 @@ class Session:
             env = dict(os.environ)
             env["PATH"] = lib + os.pathsep + env.get("PATH", "")
             if sys.platform != "win32":
-                env["LD_LIBRARY_PATH"] = lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+                env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [lib, env.get("LD_LIBRARY_PATH")]))  # an empty entry is "here"
             os.makedirs(os.path.dirname(self.log), exist_ok=True)
             logf = open(self.log, "w", encoding="utf-8", errors="replace")
             flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0

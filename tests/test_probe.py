@@ -44,6 +44,17 @@ def test_version():
     assert d["probe"]["llama_build"].startswith("b")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux library search")
+def test_libraries_are_never_taken_from_the_current_folder(tmp_path, monkeypatch):
+    """The released file must not carry the build machine's folders or an empty entry (the current folder)."""
+    with open(EXE, "rb") as fh:
+        assert b"\0$ORIGIN:$ORIGIN/../llama\0" in fh.read(), "the probe looks next to itself and in ../llama only"
+    (tmp_path / "libm.so.6").write_text("not a library")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    assert probe.version()["probe"]["name"] == "icecore-probe"
+
+
 def test_error_is_json_with_a_plain_message():
     model = need(os.path.join(VOCABS, "ggml-vocab-qwen2.gguf"))
     with pytest.raises(probe.ProbeError, match="no tensor named"):

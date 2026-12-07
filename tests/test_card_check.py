@@ -40,6 +40,7 @@ class Stub {
     if (name != "icecore-probe") return 0;
     if (a[0] == "help") { Console.WriteLine(how == "old" ? "{\"commands\": [\"trace\"]}" : "{\"commands\": [\"trace\", \"check\"]}"); return 0; }
     File.AppendAllText(Environment.GetEnvironmentVariable("STUB_COUNT"), "x");
+    File.WriteAllText(Environment.GetEnvironmentVariable("STUB_COUNT") + ".cwd", Environment.CurrentDirectory);
     if (how == "crash") return -1073740791;
     if (how == "pass") { File.WriteAllText(Arg(a, "--out"), "{\"ok\": true}\n"); return 0; }
     if (how == "silent") return 0;
@@ -263,6 +264,13 @@ def test_asking_for_vulkan_without_a_card_downloads_once(ic):
     assert ic.build() == "cpu"
     out = ic.start(ICECORE_BACKEND="vulkan")
     assert "already set up" in out and "Downloading" not in out, out
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows looks for libraries in the current folder")
+def test_the_card_test_does_not_run_in_the_users_folder(ic):
+    """A stray llama.dll next to the downloaded script must not be loaded."""
+    ic.start()
+    assert os.path.samefile((ic.tmp / "count.txt.cwd").read_text(encoding="utf-8"), ic.llama)
 
 
 def test_the_shortcut_command_really_makes_one(ic, monkeypatch):

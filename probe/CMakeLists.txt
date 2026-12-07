@@ -85,9 +85,10 @@ else()
         endif()
         target_link_libraries(icecore-probe PRIVATE "${_so}")
     endforeach()
-    # find the release libraries next to the probe, or in ../llama (the install folder layout)
-    # (the build folder's binary is the one CI uploads, so it carries both)
-    set_target_properties(icecore-probe PROPERTIES BUILD_RPATH "\$ORIGIN;\$ORIGIN/../llama;${LLAMA_LIB_DIR}"
+    # find the release libraries next to the probe, or in ../llama (the install folder layout), and nowhere else: the
+    # build folder's binary is the one that is released, and CMake's usual build rpath would add LLAMA_LIB_DIR and an
+    # empty entry, which means the current folder. (To run it from the build folder, set LD_LIBRARY_PATH.)
+    set_target_properties(icecore-probe PROPERTIES BUILD_WITH_INSTALL_RPATH TRUE
                           INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../llama")
     target_link_options(icecore-probe PRIVATE "-Wl,--disable-new-dtags")
     target_compile_options(icecore-probe PRIVATE -Wall)

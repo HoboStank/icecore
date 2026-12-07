@@ -80,7 +80,7 @@ def run(args, home=None, llama_dir=None, timeout=1800):
         # Windows finds DLLs on PATH, Linux on LD_LIBRARY_PATH; --llama-dir tells ggml where the backends are
         env["PATH"] = lib + os.pathsep + env.get("PATH", "")
         if sys.platform != "win32":
-            env["LD_LIBRARY_PATH"] = lib + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [lib, env.get("LD_LIBRARY_PATH")]))  # an empty entry is "here"
         cmd += ["--llama-dir", lib]
     with tempfile.TemporaryDirectory(prefix="icecore-probe-") as td:
         out = os.path.join(td, "out.json")
