@@ -5,11 +5,12 @@
 //                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [--no-callback]
 //   icecore-probe live     -m MODEL [-ngl N] [-c N] [--observe router[,out]] [--no-callback] (requests on stdin)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
+//   icecore-probe check    [--backend CUDA] [--seconds N] [--why FILE]   (no model: can this build compute on the card?)
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
 //                   --threads N, -v (llama.cpp log on stderr)
 //
 // Every answer is one JSON object. On an error the JSON is {"ok": false, "error": "<plain message>"} and the exit
-// code is not 0. Nothing here invents a number: ids, picks, norms and logits are read from llama.cpp's own tensors.
+// code is not 0, also when llama.cpp itself gives up (see "when llama.cpp gives up" below). Nothing here invents a number: ids, picks, norms and logits are read from llama.cpp's own tensors.
 
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -17,6 +18,7 @@
 #include "llama.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <clocale>
 #include <cmath>
@@ -32,6 +34,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -43,6 +46,7 @@
 #include <io.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #ifndef ICECORE_LLAMA_BUILD
@@ -135,7 +139,8 @@ static std::string jnum(double v, int digits = 9) {
 
 struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
-    int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0;
+    std::string backend, why;
+    int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0, seconds = 120;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
     bool all_outputs = false, plain = false, no_check = false, observe_set = false;
 };
@@ -168,7 +173,7 @@ static int to_int(const std::string & opt, const std::string & v) {
 
 static args_t parse_args(const std::vector<std::string> & a) {
     args_t r;
-    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live or weights (see probe/README.md)");
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights or check (see probe/README.md)");
     r.cmd = a[1];
     for (size_t i = 2; i < a.size(); ++i) {
         const std::string & o = a[i];
@@ -191,6 +196,9 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "--threads") r.threads = to_int(o, val());
         else if (o == "--n-cpu-moe") r.n_cpu_moe = to_int(o, val());
         else if (o == "-fa" || o == "--flash-attn") r.fa = val();
+        else if (o == "--backend") r.backend = val();
+        else if (o == "--seconds") r.seconds = to_int(o, val());
+        else if (o == "--why") r.why = val();
         else if (o == "--chat") r.chat = true;
         else if (o == "--no-bos") r.no_bos = true;
         else if (o == "--no-parse-special") r.no_parse_special = true;
@@ -205,6 +213,7 @@ static args_t parse_args(const std::vector<std::string> & a) {
     }
     if (r.fa != "on" && r.fa != "off" && r.fa != "auto") throw probe_error("-fa takes on, off or auto");
     if (r.top < 1) throw probe_error("--top must be at least 1");
+    if (r.seconds < 1) throw probe_error("--seconds must be at least 1");
     return r;
 }
 
@@ -237,6 +246,29 @@ static void process_escapes(std::string & input) {
     input.resize(o);
 }
 
+// ------------------------------------------------------------------ output
+
+static void write_out(const std::string & path, const std::string & s) {
+    if (path.empty()) {
+        fwrite(s.data(), 1, s.size(), stdout);
+        fflush(stdout);
+        return;
+    }
+#ifdef _WIN32
+    int wl = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring w(wl, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &w[0], wl);
+    FILE * f = _wfopen(w.c_str(), L"wb");
+#else
+    FILE * f = fopen(path.c_str(), "wb");
+#endif
+    if (!f || fwrite(s.data(), 1, s.size(), f) != s.size()) {
+        if (f) fclose(f);
+        throw probe_error("cannot write " + path);
+    }
+    fclose(f);
+}
+
 // ------------------------------------------------------------------ llama.cpp setup
 
 static bool g_verbose = false;
@@ -245,6 +277,110 @@ static std::string g_last_error_log;
 static void log_cb(ggml_log_level level, const char * text, void *) {
     if (level == GGML_LOG_LEVEL_ERROR) g_last_error_log += text;
     if (g_verbose || level == GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
+}
+
+// ------------------------------------------------------------------ when llama.cpp gives up
+//
+// On an error it can't recover from (a CUDA error, for example) ggml calls abort(): the program dies, on Linux after
+// filling the output with a debugger's dump. ggml lets a program hear about it first, so the probe uses that moment to
+// answer as it always does, in JSON with a plain reason, and then stops.
+
+struct crash_t {
+    const char * kind;   // "card": this build can't run on this card; "memory": the card is full; "no-card" (check); "other"
+    std::string why;     // a few plain words
+    std::string raw;     // llama.cpp's own words
+};
+
+static crash_t explain_crash(const std::string & log, const std::string & fallback) {
+    auto has = [&](const char * t) { return log.find(t) != std::string::npos; };
+    crash_t c;
+    // the last "<backend> error: <text>" line is the error itself (ggml_cuda_error and its like log it just before)
+    const size_t at = log.rfind(" error: ");
+    if (at != std::string::npos) {
+        const size_t b = log.rfind('\n', at), e = log.find('\n', at);
+        const size_t from = b == std::string::npos ? 0 : b + 1;
+        c.raw = log.substr(from, e == std::string::npos ? std::string::npos : e - from);
+    } else {
+        c.raw = fallback;
+    }
+    // the texts are NVIDIA's own (cudaGetErrorString)
+    if (has("unsupported toolchain")) {
+        c.kind = "card";
+        c.why = "the NVIDIA driver is too old for the code this build has for this card";
+    } else if (has("no kernel image is available") || has("device kernel image is invalid")) {
+        c.kind = "card";
+        c.why = "this build has no code for this card";
+    } else if (has("PTX JIT comp")) {     // "a PTX JIT compilation failed", "PTX JIT compiler library not found"
+        c.kind = "card";
+        c.why = "the NVIDIA driver could not prepare this build's code for this card";
+    } else if (has("out of memory")) {
+        c.kind = "memory";
+        c.why = "the card's memory is full";
+    } else {
+        c.kind = "other";
+        c.why = "llama.cpp stopped with: " + c.raw;
+    }
+    return c;
+}
+
+static args_t g_args;                           // what to answer, and where, if llama.cpp gives up
+static std::string g_check_device;              // check: the card being tested
+static std::atomic<bool> g_answered{ false };   // one answer only, whichever thread gets there first
+
+enum { EXIT_FAILED = 1, EXIT_CANT_TELL = 3 };   // check: 3 = this says nothing about the card, so ask again later
+
+// end now: no destructors and no library clean-up, which could hang on a card in trouble
+[[noreturn]] static void stop_now(int code) {
+    fflush(stdout);
+    fflush(stderr);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT) code);
+#endif
+    _exit(code);
+}
+
+// the reason on one line for the start scripts: only characters that mean nothing to cmd or bash
+static void write_why(const std::string & why) {
+    if (g_args.why.empty()) return;
+    std::string o;
+    for (char c : why) {
+        const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        o += plain || (c && strchr(" .,:;'/_-", c)) ? c : ' ';
+        if (o.size() >= 200) break;
+    }
+    try { write_out(g_args.why, o + "\n"); } catch (...) { }
+}
+
+static std::string crash_json(const crash_t & c) {
+    const std::string & cmd = g_args.cmd;
+    std::string say = c.why;
+    if (cmd != "check" && !strcmp(c.kind, "card")) say = "llama.cpp can't run on this card: " + c.why;
+    if (cmd != "check" && !strcmp(c.kind, "memory")) say = "llama.cpp stopped: " + c.why;
+    std::string o = cmd == "live" ? std::string("{\"event\": \"error\", \"fatal\": true")
+                                  : "{\"ok\": false, \"command\": " + json_str(cmd);
+    o += ", \"crash\": \"" + std::string(c.kind) + "\", \"error\": " + json_str(say) + ", \"why\": " + json_str(c.why) +
+         ", \"engine_error\": " + json_str(c.raw);
+    if (!g_check_device.empty()) o += ", \"device\": " + json_str(g_check_device);
+    return o + "}\n";
+}
+
+// returns for the first caller only; any later one waits here while the first answers and ends the program
+static void claim_answer() {
+    while (g_answered.exchange(true)) std::this_thread::sleep_for(std::chrono::seconds(1));
+}
+
+[[noreturn]] static void answer_and_stop(const crash_t & c) {
+    claim_answer();
+    const std::string o = crash_json(c);
+    write_why(c.why);
+    try { write_out(g_args.cmd == "live" ? "" : g_args.out, o); } catch (...) { fwrite(o.data(), 1, o.size(), stdout); }
+    const bool cant_tell = !strcmp(c.kind, "memory") || !strcmp(c.kind, "no-card");
+    stop_now(cant_tell && g_args.cmd == "check" ? EXIT_CANT_TELL : EXIT_FAILED);
+}
+
+static void on_abort(const char * message) {
+    fprintf(stderr, "%s\n", message);
+    answer_and_stop(explain_crash(g_last_error_log, message));
 }
 
 static std::string g_backend_dir;
@@ -275,6 +411,7 @@ static std::string llama_lib_dir() {
 
 static void load_backends(const args_t & a) {
     llama_log_set(log_cb, nullptr);
+    ggml_set_abort_callback(on_abort);
     std::string dir = a.llama_dir;
     if (dir.empty()) {
         const char * e = getenv("ICECORE_LLAMA_DIR");
@@ -1601,28 +1738,101 @@ static std::string cmd_weights(const args_t & a) {
     return o;
 }
 
-// ------------------------------------------------------------------ main
+// ------------------------------------------------------------------ check
+//
+// Can this llama.cpp build really compute on the card? Listing a card only asks the driver for its name: the build's
+// own code is first loaded at the first calculation, so a build that can't run still lists the card and then dies on
+// the first word. This runs a small calculation with the operations every model uses (look up rows, multiply by a
+// Q4_0 matrix, add, softmax) through ggml's normal path, on each card, and compares it with the CPU's answer. The
+// numbers are made up and only used here: no page shows them.
 
-static void write_out(const std::string & path, const std::string & s) {
-    if (path.empty()) {
-        fwrite(s.data(), 1, s.size(), stdout);
-        fflush(stdout);
-        return;
+static std::vector<float> check_compute(ggml_backend_dev_t dev) {
+    const int n = 256, n_rows = 32, n_ids = 8;
+    std::vector<float> table((size_t) n * n_rows), mat((size_t) n * n);
+    for (size_t i = 0; i < table.size(); ++i) table[i] = (float) std::sin(0.37 * (double) i);
+    for (size_t i = 0; i < mat.size(); ++i) mat[i] = (float) (std::cos(0.11 * (double) i) / 16.0);
+    std::vector<int32_t> ids(n_ids);
+    for (int i = 0; i < n_ids; ++i) ids[i] = (i * 5) % n_rows;
+    std::vector<uint8_t> q(ggml_row_size(GGML_TYPE_Q4_0, n) * n);
+    ggml_quantize_chunk(GGML_TYPE_Q4_0, mat.data(), q.data(), 0, n, n, nullptr);
+
+    ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
+    if (!be) throw probe_error("llama.cpp could not start on it");
+    ggml_init_params ip = { ggml_tensor_overhead() * 32 + ggml_graph_overhead(), nullptr, true };
+    ggml_context * ctx = ggml_init(ip);
+    ggml_tensor * t = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n_rows);
+    ggml_tensor * w = ggml_new_tensor_2d(ctx, GGML_TYPE_Q4_0, n, n);
+    ggml_tensor * k = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_ids);
+    ggml_tensor * h = ggml_get_rows(ctx, t, k);
+    ggml_tensor * out = ggml_soft_max(ctx, ggml_add(ctx, ggml_mul_mat(ctx, w, h), h));
+    ggml_cgraph * g = ggml_new_graph(ctx);
+    ggml_build_forward_expand(g, out);
+    std::vector<float> r((size_t) ggml_nelements(out));
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
+    ggml_status st = GGML_STATUS_ALLOC_FAILED;
+    if (buf) {
+        ggml_backend_tensor_set(t, table.data(), 0, ggml_nbytes(t));
+        ggml_backend_tensor_set(w, q.data(), 0, ggml_nbytes(w));
+        ggml_backend_tensor_set(k, ids.data(), 0, ggml_nbytes(k));
+        st = ggml_backend_graph_compute(be, g);
+        if (st == GGML_STATUS_SUCCESS) ggml_backend_tensor_get(out, r.data(), 0, ggml_nbytes(out));
+        ggml_backend_buffer_free(buf);
     }
-#ifdef _WIN32
-    int wl = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    std::wstring w(wl, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &w[0], wl);
-    FILE * f = _wfopen(w.c_str(), L"wb");
-#else
-    FILE * f = fopen(path.c_str(), "wb");
-#endif
-    if (!f || fwrite(s.data(), 1, s.size(), f) != s.size()) {
-        if (f) fclose(f);
-        throw probe_error("cannot write " + path);
-    }
-    fclose(f);
+    ggml_free(ctx);
+    ggml_backend_free(be);
+    if (st == GGML_STATUS_ALLOC_FAILED) answer_and_stop({ "memory", "the card's memory is full", g_last_error_log });
+    if (st != GGML_STATUS_SUCCESS) throw probe_error("llama.cpp could not finish a calculation on it");
+    return r;
 }
+
+static std::string cmd_check(const args_t & a) {
+#ifdef _WIN32
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);   // a crash must not wait for a click
+#endif
+    std::thread([s = a.seconds]() {
+        std::this_thread::sleep_for(std::chrono::seconds(s));
+        answer_and_stop({ "other", fmt("it gave no answer within %d seconds", s), "no answer" });
+    }).detach();
+    // tests only: end the way a card in trouble would (the start scripts must cope with each)
+    const char * e = getenv("ICECORE_TEST_CARD_CHECK");
+    const std::string test = e ? e : "";
+    if (test == "fail") answer_and_stop({ "card", "TEST: made to fail", "ICECORE_TEST_CARD_CHECK" });
+    if (test == "memory") answer_and_stop({ "memory", "TEST: the card's memory is full", "ICECORE_TEST_CARD_CHECK" });
+    if (test == "crash") { volatile int * nowhere = nullptr; *nowhere = 1; }
+    while (test == "hang") std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    load_backends(a);
+    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (!cpu) throw probe_error("llama.cpp's CPU part was not found, so there is nothing to compare with");
+    const std::vector<float> want = check_compute(cpu);
+    std::string list;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const auto type = ggml_backend_dev_type(d);
+        const std::string reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(d));
+        if (type != GGML_BACKEND_DEVICE_TYPE_GPU && type != GGML_BACKEND_DEVICE_TYPE_IGPU) continue;
+        if (!a.backend.empty() && reg != a.backend) continue;
+        g_check_device = ggml_backend_dev_description(d);
+        g_last_error_log.clear();
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::vector<float> got = check_compute(d);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        double worst = 0;
+        for (size_t j = 0; j < want.size(); ++j) {
+            const double diff = std::fabs((double) got[j] - want[j]) / want[j];      // a softmax is never 0 here
+            worst = std::isfinite(diff) ? std::max(worst, diff) : INFINITY;
+        }
+        if (!(worst < 0.05)) throw probe_error("it gave wrong numbers");             // cards round a little differently
+        list += std::string(list.empty() ? "" : ", ") + "{\"name\": " + json_str(ggml_backend_dev_name(d)) +
+                ", \"description\": " + json_str(g_check_device) + ", \"backend\": " + json_str(reg) +
+                ", \"ms\": " + jnum(ms, 6) + ", \"max_rel_diff_from_cpu\": " + jnum(worst, 4) + "}";
+    }
+    g_check_device.clear();
+    if (list.empty()) answer_and_stop({ "no-card", "the test found no card", "" });
+    return "{\"ok\": true, \"command\": \"check\", \"probe\": " + probe_json() + ", \"devices\": [" + list + "]}\n";
+}
+
+// ------------------------------------------------------------------ main
 
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
@@ -1636,7 +1846,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -1646,15 +1856,20 @@ int main(int argc, char ** argv) {
         a = parse_args(av);
         out_path = a.out;
         g_verbose = a.verbose;
+        g_args = a;
         std::string o;
         if (a.cmd == "tokenize") o = cmd_tokenize(a);
         else if (a.cmd == "trace") o = cmd_trace(a);
         else if (a.cmd == "live") o = cmd_live(a);
         else if (a.cmd == "weights") o = cmd_weights(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live or weights");
+        else if (a.cmd == "check") o = cmd_check(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights or check");
+        if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
+        if (a.cmd == "check") stop_now(0);
         return 0;
     } catch (const std::exception & e) {
+        if (a.cmd == "check") answer_and_stop({ "other", e.what(), g_last_error_log });
         const std::string o = "{\"ok\": false, \"command\": " + json_str(a.cmd) + ", \"error\": " +
                               json_str(e.what()) + "}\n";
         try { write_out(out_path, o); } catch (...) { fwrite(o.data(), 1, o.size(), stdout); }

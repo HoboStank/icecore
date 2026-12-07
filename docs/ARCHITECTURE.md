@@ -22,6 +22,7 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
   probe.py      runs icecore-probe (trace, weights, diff, tokenize)
+  cardcheck.py  what the pages say when llama.cpp's build can't run on this card
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
 web/src/                                the pages (template, css, js); tools/build.py makes web/dist/index.html
@@ -64,7 +65,8 @@ Windows `%LOCALAPPDATA%\icecore`, Linux `~/.local/share/icecore`; override with 
 ```
 <home>/uv/          uv binary
 <home>/app/         the helper + pages (from the release, or a local checkout with ICECORE_SOURCE)
-<home>/llama/       llama.cpp build (one backend)
+<home>/llama/       llama.cpp build (one backend); icecore-build.txt: which; icecore-card-check.txt: the CUDA build
+                    passed `icecore-probe check` on this card; icecore-asked.txt: what ICECORE_BACKEND asked for
 <home>/probe/       icecore-probe
 <home>/logs/        start log, helper log, connection log
 <home>/data/        user notes, project logs, settings

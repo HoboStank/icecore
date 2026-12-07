@@ -37,7 +37,10 @@ against its published fingerprint (`sha256`) before using it:
 
 - `uv`, which brings its own copy of Python,
 - the icecore helper,
-- the official llama.cpp build for your graphics card: NVIDIA, other cards through Vulkan, or the CPU if there is no card.
+- the official llama.cpp build for your graphics card: NVIDIA (CUDA), other cards through Vulkan, or the CPU if there is
+  no card. The CUDA build is first tested with a small calculation on your card. If that fails (some older NVIDIA cards
+  need a newer driver for it), icecore says so and uses the Vulkan build. To choose yourself, set `ICECORE_BACKEND` to
+  `cuda`, `vulkan` or `cpu` before you start the script.
 
 The first run also puts an icecore shortcut on your desktop (and, on Linux, in your apps menu), so later you can start it
 from there. Later runs just start it, offline. No admin rights are needed, and nothing else is installed.

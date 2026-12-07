@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import winrt
+from . import cardcheck, winrt
 
 EXE_NAME = "icecore-probe.exe" if sys.platform == "win32" else "icecore-probe"
 LIB_NAME = "llama.dll" if sys.platform == "win32" else "libllama.so"
@@ -97,6 +97,13 @@ def run(args, home=None, llama_dir=None, timeout=1800):
                 text = f.read().decode("utf-8")
         elif p.stdout.strip():
             text = p.stdout.decode("utf-8", "replace")
+    said = (text or "") + p.stderr.decode("utf-8", "replace")
+    try:
+        d = json.loads(text) if text else None
+    except ValueError:
+        d = None
+    if d is None and cardcheck.is_card_failure(said):     # llama.cpp gave up before the probe could answer
+        raise ProbeError(cardcheck.failed(lib))
     if not text:
         hint = winrt.explain(p.returncode, os.path.dirname(exe), lib)
         if hint:
@@ -104,10 +111,10 @@ def run(args, home=None, llama_dir=None, timeout=1800):
         tail = p.stderr.decode("utf-8", "replace").strip()[-600:]
         raise ProbeError("icecore-probe stopped (exit code %d) without an answer%s" %
                          (p.returncode, (": " + tail) if tail else ""))
-    try:
-        d = json.loads(text)
-    except ValueError:
-        raise ProbeError("icecore-probe answered something that is not JSON: %r" % text[:200]) from None
+    if d is None:
+        raise ProbeError("icecore-probe stopped (exit code %d) and its answer can't be read: %r" % (p.returncode, text[:200]))
+    if d.get("crash") == "card":
+        raise ProbeError(cardcheck.failed(lib, d.get("why")))
     if not d.get("ok", False):
         raise ProbeError(d.get("error") or "icecore-probe failed (exit code %d)" % p.returncode)
     return d

@@ -7,6 +7,25 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Fixed
+
+- NVIDIA cards that llama.cpp's CUDA build lists but can't run on (issue #4: RTX 20, GTX 16 and Quadro RTX cards with a
+  driver older than CUDA 13.5) crashed on the first word. The start scripts now make the CUDA build compute something
+  on the card before they call it ready. If it fails, crashes or hangs, they say why and use the Vulkan build.
+- An icecore that is already set up gets the same test at its next start, once, and switches to Vulkan if it fails.
+- When llama.cpp gives up on the card, Follow one word and Live say so in plain words, with how to switch, instead of
+  "not JSON", a crash dump or "Live was switched off".
+
+### Changed
+
+- A newer start script now also updates the icecore helper and icecore-probe in an existing icecore folder.
+- `ICECORE_BACKEND=cuda`, `vulkan` or `cpu` also switches an icecore that is already set up. With `cuda`, a failed test
+  is said, but your choice is kept.
+
+### Added
+
+- `icecore-probe check`: a small calculation on the card, compared with the CPU's answer. It needs no model.
+
 ## [1.0.0] - 2026-12-06
 
 The first release, for Windows and Linux.

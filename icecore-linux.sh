@@ -9,10 +9,12 @@
 #                         --check-file FILE SHA256   only run the sha256 check on FILE (wrong = file deleted)
 # Environment:  ICECORE_HOME     the folder to use
 #               ICECORE_SOURCE   a local icecore checkout to copy the helper from (until the release exists)
-#               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and use that llama.cpp build
+#               ICECORE_BACKEND  cuda, vulkan or cpu: use that llama.cpp build (also switches an existing install)
+#               ICECORE_CHECK_SECONDS  how long the card may take to answer the test of the CUDA build (120)
 #               ICECORE_NO_SHORTCUT=1 don't add the menu and desktop shortcut on the first run
 #               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as having a
 #                                     wrong sha256, to prove it is refused
+#               ICECORE_TEST_CARD_CHECK  tests only: fail, crash, hang or memory: make the card test end that way
 set -u
 
 # --- pins (written by scripts/sync_pins.py from pins.json; do not edit by hand) ---
@@ -178,6 +180,121 @@ devices() {  # devices KIND: 0 when llama-server --list-devices shows a KIND0 de
     grep -q "${1}[0-9]" "$LOGS/devices.txt"
 }
 
+is_current() {  # is_current KEY DIR: 0 when DIR holds the pinned download (or a copy from ICECORE_SOURCE)
+    local have want
+    have=$(cat "$2/icecore-pin.txt" 2>/dev/null)
+    eval "want=\${PIN_${1}_SHA}"
+    [ "$have" = "source" ] || { [ -n "$have" ] && [ "$have" = "$want" ]; }
+}
+
+update() {  # update KEY DIR: replace DIR with the pinned download, or leave DIR as it is and return 1
+    local sha
+    eval "sha=\${PIN_${1}_SHA}"
+    rm -rf -- "$2.new" "$2.old"
+    if fetch "$1" "$2.new" && echo "$sha" >"$2.new/icecore-pin.txt"; then
+        if [ ! -e "$2" ] || mv -- "$2" "$2.old"; then
+            if mv -- "$2.new" "$2"; then rm -rf -- "$2.old"; return 0; fi
+            [ -e "$2.old" ] && mv -- "$2.old" "$2"
+        fi
+        FAIL_HINT="Moving the unpacked files into place failed."
+    fi
+    rm -rf -- "$2.new"
+    return 1
+}
+
+# A card being listed only means the driver knows its name. This makes the build compute something on it.
+check_card() {  # 0 = the CUDA build computes on the card; 1 = it can't; 2 = the test can't tell. WHY says why.
+    local limit=${ICECORE_CHECK_SECONDS:-120} libs="$LLAMA${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" rc
+    case "$limit" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) limit=120 ;; esac   # not a number of seconds
+    WHY=""
+    rm -f -- "$LOGS/card-check.json" "$LOGS/card-check-why.txt"
+    # first without the card: a probe that can't start, or is too old for this test, says nothing about the card
+    if ! LD_LIBRARY_PATH="$libs" "$PROBE/icecore-probe" help 2>>"$LOG" | grep -q '"check"'; then
+        WHY="this icecore-probe can't run the test"
+        return 2
+    fi
+    say "  Testing that the CUDA build can really compute on the card (usually a second or two, $limit at most) ..."
+    (LD_LIBRARY_PATH="$libs" timeout -k 5 $((limit + 10)) "$PROBE/icecore-probe" check --backend CUDA \
+        --seconds "$limit" --llama-dir "$LLAMA" --out "$LOGS/card-check.json" --why "$LOGS/card-check-why.txt"
+     exit $?) >>"$LOG" 2>&1   # the "exit" keeps bash's own words about a crash in the log, off the screen
+    rc=$?
+    echo "$(date +%H:%M:%S) card test: exit code $rc" >>"$LOG"
+    cat "$LOGS/card-check.json" >>"$LOG" 2>/dev/null
+    if [ "$rc" = "0" ] && grep -q '"ok": true' "$LOGS/card-check.json" 2>/dev/null; then
+        say "  The CUDA build works on the card."
+        date >"$LLAMA/icecore-card-check.txt"   # remembered: later starts don't test again
+        return 0
+    fi
+    WHY=$(head -n 1 "$LOGS/card-check-why.txt" 2>/dev/null)
+    [ "$rc" = "3" ] && return 2
+    case "$rc" in 124|137) WHY="${WHY:-it gave no answer within $limit seconds}" ;; esac
+    WHY="${WHY:-the test crashed}"
+    return 1
+}
+
+check_cuda() {  # 0 = use the CUDA build; 1 = it can't compute on the card, so use another one
+    check_card
+    case $? in
+        0) return 0 ;;
+        2) say "  The CUDA build could not be tested on the card ($WHY). Using it; the next start tests it again."
+           return 0 ;;
+    esac
+    if [ "$ASKED" = "cuda" ]; then
+        say "  Warning: the CUDA build can't compute on your card ($WHY), so models won't run on it."
+        say "  It stays because you asked for it (ICECORE_BACKEND=cuda). To switch, start icecore with ICECORE_BACKEND=vulkan."
+        return 0
+    fi
+    say "  The CUDA build sees your card but can't compute on it ($WHY), so trying the Vulkan build."
+    return 1
+}
+
+install_llama() {  # install_llama BACKEND: set up that build in $LLAMA, or the next one that works here
+    BACKEND=$1
+    rm -rf -- "$LLAMA"
+    if [ "$BACKEND" = "cuda" ]; then
+        fetch CUDA "$LLAMA" || return 1
+        fetch CUDART "$LLAMA" || return 1
+        if devices CUDA; then
+            check_cuda || BACKEND=vulkan
+        elif [ "$ASKED" = "cuda" ]; then
+            say "  Warning: the CUDA build found no card. It stays because you asked for it (ICECORE_BACKEND=cuda)."
+        else
+            say "  The CUDA build found no card (the NVIDIA driver may be too old for it), so trying the Vulkan build."
+            BACKEND=vulkan
+        fi
+        [ "$BACKEND" = "cuda" ] || rm -rf -- "$LLAMA"
+    fi
+    if [ "$BACKEND" = "vulkan" ]; then
+        fetch VULKAN "$LLAMA" || return 1
+        if ! devices Vulkan; then
+            say "  The Vulkan build found no card, so using the CPU build."
+            rm -rf -- "$LLAMA"; BACKEND=cpu
+        fi
+    fi
+    if [ "$BACKEND" = "cpu" ]; then
+        fetch CPU "$LLAMA" || return 1
+    fi
+    if [ ! -x "$LLAMA/llama-server" ]; then FAIL_HINT="llama-server was not in the llama.cpp download."; return 1; fi
+    [ -n "$ASKED" ] && echo "$ASKED" >"$LLAMA/icecore-asked.txt"
+    echo "$PIN_LLAMA_BUILD $BACKEND" >"$LLAMA/icecore-build.txt"
+    say "  llama.cpp $PIN_LLAMA_BUILD ($BACKEND) is ready."
+}
+
+switch_llama() {  # switch_llama BACKEND: replace a working folder; if that fails, the old build comes back
+    if ! mv -- "$LLAMA" "$LLAMA.old"; then
+        say "  The $INSTALLED build could not be moved aside, so it stays for now."
+        return
+    fi
+    if install_llama "$1"; then
+        rm -rf -- "$LLAMA.old"
+    else
+        rm -rf -- "$LLAMA"; mv -- "$LLAMA.old" "$LLAMA"
+        say "  That did not work: $FAIL_HINT"
+        say "  The $INSTALLED build is back in place, and icecore starts with it. The next start tries again."
+        FAIL_HINT=""
+    fi
+}
+
 # ---------- step 1: uv ----------
 say ""
 say "Step 1 of 4: uv, which runs the icecore helper with its own Python"
@@ -220,61 +337,63 @@ if [ -n "${ICECORE_SOURCE:-}" ]; then
     if [ -d "$SRC/web/dist" ]; then cp -a "$SRC/web/dist" "$APP/web/dist" || failed "Copying the pages failed."; fi
     cp -f "$SRC/pyproject.toml" "$APP/pyproject.toml"
     [ -f "$SRC/pins.json" ] && cp -f "$SRC/pins.json" "$APP/pins.json"
+    echo source >"$APP/icecore-pin.txt"
     say "  The helper is in place."
-elif [ -f "$APP/helper/icecore/__main__.py" ]; then
+elif [ -f "$APP/helper/icecore/__main__.py" ] && { [ -z "$PIN_APP_URL" ] || is_current APP "$APP"; }; then
     say "  The helper is already set up."
+elif [ -f "$APP/helper/icecore/__main__.py" ]; then
+    say "  This script brings another version of the helper, so updating it."
+    if ! update APP "$APP"; then say "  The helper could not be updated, so the one already here stays. $FAIL_HINT"; FAIL_HINT=""; fi
 elif [ -z "$PIN_APP_URL" ]; then
     say "  The icecore helper is not released yet, so there is nothing to download."
     failed "Until the release exists, set ICECORE_SOURCE to a local copy of the icecore-dev repository and run this again."
 else
-    fetch APP "$APP" || failed
+    update APP "$APP" || failed
 fi
 
 # ---------- step 3: llama.cpp ----------
 say ""
 say "Step 3 of 4: llama.cpp build $PIN_LLAMA_BUILD (the official build that runs the models)"
+# icecore-probe first: it tests whether the CUDA build can compute on the card
+if [ -z "$PIN_PROBE_URL" ]; then
+    [ -x "$PROBE/icecore-probe" ] || say "  icecore-probe is not released yet; the pages that need it will say so."
+elif [ ! -x "$PROBE/icecore-probe" ]; then
+    update PROBE "$PROBE" || failed
+elif ! is_current PROBE "$PROBE"; then
+    say "  This script brings another version of icecore-probe, so updating it."
+    if ! update PROBE "$PROBE"; then say "  icecore-probe could not be updated, so the one already here stays. $FAIL_HINT"; FAIL_HINT=""; fi
+fi
+ASKED=$(printf '%s' "${ICECORE_BACKEND:-}" | tr 'A-Z' 'a-z')
+case "$ASKED" in
+    ""|cuda|vulkan|cpu) ;;
+    *) say "  ICECORE_BACKEND is '$ASKED', which is not cuda, vulkan or cpu, so icecore chooses by itself."; ASKED="" ;;
+esac
+# a switch that was interrupted (the window was closed): the old build comes back
+if [ -d "$LLAMA.old" ]; then
+    if [ -f "$LLAMA/icecore-build.txt" ]; then rm -rf -- "$LLAMA.old"; else rm -rf -- "$LLAMA"; mv -- "$LLAMA.old" "$LLAMA"; fi
+fi
 if [ -f "$LLAMA/icecore-build.txt" ] && [ -x "$LLAMA/llama-server" ]; then
-    say "  llama.cpp is already set up."
+    INSTALLED=$(cut -d' ' -f2 "$LLAMA/icecore-build.txt")
+    if [ -n "$ASKED" ] && [ "$ASKED" != "$INSTALLED" ] && [ "$ASKED" != "$(cat "$LLAMA/icecore-asked.txt" 2>/dev/null)" ]; then
+        say "  The $INSTALLED build is set up, but you asked for $ASKED (ICECORE_BACKEND), so switching."
+        switch_llama "$ASKED"
+    elif [ "$INSTALLED" = "cuda" ] && [ ! -f "$LLAMA/icecore-card-check.txt" ] && ! check_cuda; then
+        switch_llama vulkan
+    else
+        say "  llama.cpp is already set up."
+    fi
 else
-    rm -rf -- "$LLAMA"
-    BACKEND="${ICECORE_BACKEND:-}"
-    if [ -z "$BACKEND" ]; then
+    WANT=$ASKED
+    if [ -z "$WANT" ]; then
         if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
             say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
-            BACKEND=cuda
+            WANT=cuda
         else
             say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
-            BACKEND=vulkan
+            WANT=vulkan
         fi
     fi
-    if [ "$BACKEND" = "cuda" ]; then
-        fetch CUDA "$LLAMA" || failed
-        fetch CUDART "$LLAMA" || failed
-        if ! devices CUDA; then
-            say "  The CUDA build found no card (the NVIDIA driver may be too old for it), so trying the Vulkan build."
-            rm -rf -- "$LLAMA"; BACKEND=vulkan
-        fi
-    fi
-    if [ "$BACKEND" = "vulkan" ]; then
-        fetch VULKAN "$LLAMA" || failed
-        if ! devices Vulkan; then
-            say "  The Vulkan build found no card, so using the CPU build."
-            rm -rf -- "$LLAMA"; BACKEND=cpu
-        fi
-    fi
-    if [ "$BACKEND" = "cpu" ]; then
-        fetch CPU "$LLAMA" || failed
-    fi
-    [ -x "$LLAMA/llama-server" ] || failed "llama-server was not in the llama.cpp download."
-    echo "$PIN_LLAMA_BUILD $BACKEND" >"$LLAMA/icecore-build.txt"
-    say "  llama.cpp $PIN_LLAMA_BUILD ($BACKEND) is ready."
-fi
-if [ ! -x "$PROBE/icecore-probe" ]; then
-    if [ -z "$PIN_PROBE_URL" ]; then
-        say "  icecore-probe is not released yet; the pages that need it will say so."
-    else
-        fetch PROBE "$PROBE" || failed
-    fi
+    install_llama "$WANT" || failed
 fi
 
 # ---------- step 4: start ----------

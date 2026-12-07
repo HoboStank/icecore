@@ -45,6 +45,11 @@ folder llama's own library was loaded from. The helper does all this in `helper/
 Every command prints one JSON object (or writes it to `--out FILE`). An error is
 `{"ok": false, "command": ..., "error": "<plain message>"}` with exit code 1. `-v` shows llama.cpp's log on stderr.
 
+When llama.cpp itself gives up (ggml's `GGML_ABORT`, for example on a CUDA error), the probe still answers, through
+`ggml_set_abort_callback`, and then stops. That answer also has `"crash"` (`card`: this build can't run on this card;
+`memory`; `other`), `"why"` (a few plain words) and `"engine_error"` (llama.cpp's own words). In `live` it is the last
+event: `{"event": "error", "fatal": true, ...}`.
+
 ### `tokenize -m MODEL (-p TEXT | --file FILE)`
 The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when the model's `add_bos` flag asks for
 it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,
@@ -159,6 +164,23 @@ to stop at.
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
 decoded with `ggml_get_type_traits(type)->to_float` (F32 copied as is). A row is `ne0` values; rows count across
 the other dimensions. Floats are printed with `%.9g`, which gives every float32 back exactly.
+
+### `check [--backend CUDA] [--seconds 120] [--why FILE]`
+Can this llama.cpp build really compute on the card? No model needed. `llama-server --list-devices` can't tell: it only
+asks the driver for the card's name, and the build's own code is first loaded at the first calculation. `check` runs
+one small graph (get_rows, a Q4_0 mul_mat, add, soft_max) on every card of that backend through ggml's normal path, and
+compares the result with the CPU's. The start scripts run it before they call the CUDA build ready.
+
+- Exit code 0: it computes (`devices`: each card's `ms` and `max_rel_diff_from_cpu`). 1: it can't, or it gave no answer
+  within `--seconds` (a watchdog thread ends it). 3: this says nothing about the build (the card's memory is full, or no
+  card was found). Anything else: it crashed, so there is no answer at all.
+- `--why FILE`: the reason on one line, in characters that mean nothing to cmd or bash.
+- `ICECORE_TEST_CARD_CHECK=fail|crash|hang|memory` (tests only) makes it end that way.
+
+Why it matters at b13019: the official CUDA 13.5 files hold ready machine code for sm_86, sm_89, sm_103, sm_120a and
+sm_121a only. For sm_75 (Turing), sm_80 and sm_90 they hold PTX 9.5, which a driver older than CUDA 13.5 refuses ("the
+provided PTX was compiled with an unsupported toolchain"). Older cards have nothing. Read with `cuobjdump --list-elf` and
+`--list-ptx`; Windows and Linux are the same.
 
 ## Checks
 - `probe/check_tokenize.py`: 15 varied sentences against `llama-tokenize` (M1-4): 30 of 30 on a BPE model

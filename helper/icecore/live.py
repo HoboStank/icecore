@@ -22,7 +22,7 @@ import time
 import uuid
 
 from . import probe as probe_mod
-from . import winrt
+from . import cardcheck, winrt
 
 CTX = 8192                    # Live's context: room for a thinking answer; the fit calculator picks the rest
 MAX_DEFAULT = 1024            # new tokens per answer unless the page asks otherwise (a thinking model needs room)
@@ -92,6 +92,8 @@ class Session:
         self.args = None
         self.speeds = None
         self.error = None
+        self.lib = None           # the llama.cpp folder this engine runs on
+        self.gave_up = None       # llama.cpp's last words, when the probe could still pass them on
         self.since = None
         self.cur = None           # the run the engine is working on
         self.recent = {}          # answer id -> _Run, the last few
@@ -142,25 +144,32 @@ class Session:
                 self.args = {"probe": args, "fit": fit_used}
                 self.since = _now()
                 self.stopping = False
+                self.lib, self.gave_up = lib, None
                 # stdin is a pipe: if the helper itself ever dies, the engine reads the end of it and stops too
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=logf,
                                              creationflags=flags, env=env)
                 proc = self.proc
             logf.close()
-            threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+            reader = threading.Thread(target=self._read, args=(proc,), daemon=True)
+            reader.start()
             with self.cv:
                 while self.ready is None and self.proc is proc and proc.poll() is None:
                     self.cv.wait(1.0)
+            if proc.poll() is not None:
+                reader.join(10)            # its last line says why it stopped
+            with self.cv:
                 if self.ready is None:
-                    if self.proc is not proc:
+                    if self.stopping:
                         raise LiveError("Live was switched off while the model was loading")
-                    raise LiveError("the Live engine stopped while loading the model" + self._log_hint())
+                    raise LiveError(self.gave_up or "the Live engine stopped while loading the model" + self._log_hint())
                 self.phase = "measuring"
             try:
                 self.speeds = self._measure()
             except LiveError as e:
                 self.speeds = {"error": str(e)}
             with self.cv:
+                if self.gave_up:           # it loaded, then could not write a word: that is not "on"
+                    raise LiveError(self.gave_up)
                 if self.proc is proc and proc.poll() is None:
                     self.phase = "ready"
                     self.cv.notify_all()
@@ -383,6 +392,11 @@ class Session:
                 ev = json.loads(text)
             except ValueError:
                 ev, text = {"event": "error", "error": "the engine sent a line that is not JSON: " + text[:200]}, None
+            if ev.get("fatal"):            # llama.cpp gave up; this is the engine's last line
+                if ev.get("crash") == "card":
+                    ev = dict(ev, error=cardcheck.failed(self.lib, ev.get("why")))
+                    text = None
+                self.gave_up = ev["error"]
             with self.cv:
                 if ev.get("event") == "ready" and self.ready is None:
                     self.ready = ev
@@ -396,7 +410,7 @@ class Session:
             if self.proc is proc:      # it stopped by itself, not by off()
                 self.proc = None
                 self.phase = "crashed" if not self.stopping else "off"
-                self.error = "the Live engine stopped (exit code %s)%s" % (proc.returncode, self._log_hint())
+                self.error = self.gave_up or "the Live engine stopped (exit code %s)%s" % (proc.returncode, self._log_hint())
             self.cv.notify_all()
 
     def _run_sync(self, request, timeout=600):

@@ -9,9 +9,11 @@ rem Options (for testing):  --no-browser               don't open the browser (o
 rem                         --check-file FILE SHA256   only run the sha256 check on FILE (wrong = file deleted)
 rem Environment:  ICECORE_HOME     the folder to use
 rem               ICECORE_SOURCE   a local icecore checkout to copy the helper from (until the release exists)
-rem               ICECORE_BACKEND  cuda, vulkan or cpu: skip the card check and use that llama.cpp build
+rem               ICECORE_BACKEND  cuda, vulkan or cpu: use that llama.cpp build (also switches an existing install)
+rem               ICECORE_CHECK_SECONDS  how long the card may take to answer the test of the CUDA build (120)
 rem               ICECORE_TEST_BAD_SHA  tests only: treat this download (UV, CUDA, ... or its file name) as
 rem                                     having a wrong sha256, to prove it is refused
+rem               ICECORE_TEST_CARD_CHECK  tests only: fail, crash, hang or memory: make the card test end that way
 rem               ICECORE_NO_PAUSE=1    don't wait for a key after an error
 rem               ICECORE_TEST_NO_VCRUNTIME=1  tests only: act as if Microsoft's C++ runtime were missing
 rem               ICECORE_NO_SHORTCUT=1 don't make the desktop shortcut on the first run
@@ -139,16 +141,25 @@ rem ---------- step 2: the icecore helper and pages ----------
 call :say ""
 call :say "Step 2 of 4: the icecore helper and pages"
 if defined ICECORE_SOURCE goto :app_from_source
-if exist "%APP%\helper\icecore\__main__.py" (
-  call :say "  The helper is already set up."
-  goto :step3
-)
+if not exist "%APP%\helper\icecore\__main__.py" goto :app_first
+if not defined PIN_APP_URL goto :app_keep
+call :is_current APP "%APP%"
+if not errorlevel 1 goto :app_keep
+call :say "  This script brings another version of the helper, so updating it."
+call :update APP "%APP%"
+if errorlevel 1 call :say "  The helper could not be updated, so the one already here stays. %%FAIL_HINT%%"
+set "FAIL_HINT="
+goto :step3
+:app_keep
+call :say "  The helper is already set up."
+goto :step3
+:app_first
 if not defined PIN_APP_URL (
   call :say "  The icecore helper is not released yet, so there is nothing to download."
   set "FAIL_HINT=Until the release exists, set ICECORE_SOURCE to a local copy of the icecore-dev repository and run this again."
   goto :failed
 )
-call :fetch APP "%APP%"
+call :update APP "%APP%"
 if errorlevel 1 goto :failed
 goto :step3
 
@@ -185,71 +196,76 @@ if errorlevel 8 (
 )
 copy /y "%SRC%\pyproject.toml" "%APP%\pyproject.toml" >nul
 if exist "%SRC%\pins.json" copy /y "%SRC%\pins.json" "%APP%\pins.json" >nul
+>"%APP%\icecore-pin.txt" echo source
 call :say "  The helper is in place."
 
 rem ---------- step 3: llama.cpp ----------
 :step3
 call :say ""
 call :say "Step 3 of 4: llama.cpp build %PIN_LLAMA_BUILD% (the official build that runs the models)"
-if exist "%LLAMA%\icecore-build.txt" if exist "%LLAMA%\llama-server.exe" (
-  call :say "  llama.cpp is already set up."
-  goto :probe
+rem icecore-probe first: it tests whether the CUDA build can compute on the card
+if not defined PIN_PROBE_URL (
+  if not exist "%PROBE%\icecore-probe.exe" call :say "  icecore-probe is not released yet; the pages that need it will say so."
+  goto :llama
+)
+if exist "%PROBE%\icecore-probe.exe" goto :probe_there
+call :update PROBE "%PROBE%"
+if errorlevel 1 goto :failed
+goto :llama
+:probe_there
+call :is_current PROBE "%PROBE%"
+if not errorlevel 1 goto :llama
+call :say "  This script brings another version of icecore-probe, so updating it."
+call :update PROBE "%PROBE%"
+if errorlevel 1 call :say "  icecore-probe could not be updated, so the one already here stays. %%FAIL_HINT%%"
+set "FAIL_HINT="
+
+:llama
+set "ASKED="
+for %%B in (cuda vulkan cpu) do if /i "%ICECORE_BACKEND%"=="%%B" set "ASKED=%%B"
+if defined ICECORE_BACKEND if not defined ASKED call :say "  ICECORE_BACKEND is '%ICECORE_BACKEND%', which is not cuda, vulkan or cpu, so icecore chooses by itself."
+rem a switch that was interrupted (the window was closed): the old build comes back
+if not exist "%LLAMA%.old" goto :llama_look
+if exist "%LLAMA%\icecore-build.txt" (
+  rmdir /s /q "%LLAMA%.old"
+  goto :llama_look
 )
 if exist "%LLAMA%" rmdir /s /q "%LLAMA%"
-if /i "%ICECORE_BACKEND%"=="cuda" goto :llama_cuda
-if /i "%ICECORE_BACKEND%"=="vulkan" goto :llama_vulkan
-if /i "%ICECORE_BACKEND%"=="cpu" goto :llama_cpu
+move "%LLAMA%.old" "%LLAMA%" >nul 2>&1
+:llama_look
+if not exist "%LLAMA%\icecore-build.txt" goto :llama_first
+if not exist "%LLAMA%\llama-server.exe" goto :llama_first
+set "INSTALLED="
+for /f "usebackq tokens=2" %%b in ("%LLAMA%\icecore-build.txt") do set "INSTALLED=%%b"
+set "ASKED_BEFORE="
+if exist "%LLAMA%\icecore-asked.txt" set /p "ASKED_BEFORE=" <"%LLAMA%\icecore-asked.txt"
+if not defined ASKED goto :llama_test
+if "%ASKED%"=="%INSTALLED%" goto :llama_test
+if "%ASKED%"=="%ASKED_BEFORE%" goto :llama_test
+call :say "  The %INSTALLED% build is set up, but you asked for %ASKED% (ICECORE_BACKEND), so switching."
+call :switch_llama %ASKED%
+goto :step4
+:llama_test
+if not "%INSTALLED%"=="cuda" goto :llama_keep
+if exist "%LLAMA%\icecore-card-check.txt" goto :llama_keep
+call :check_cuda
+if not errorlevel 1 goto :llama_keep
+call :switch_llama vulkan
+goto :step4
+:llama_keep
+call :say "  llama.cpp is already set up."
+goto :step4
+
+:llama_first
+set "WANT=%ASKED%"
+if defined WANT goto :llama_install
+set "WANT=cuda"
 nvidia-smi -L >nul 2>&1
-if errorlevel 1 (
-  call :say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
-  goto :llama_vulkan
-)
-call :say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
-
-:llama_cuda
-call :fetch CUDA "%LLAMA%"
-if errorlevel 1 goto :failed
-call :fetch CUDART "%LLAMA%"
-if errorlevel 1 goto :failed
-call :devices CUDA
-if not errorlevel 1 (
-  set "BACKEND=cuda"
-  goto :llama_done
-)
-call :say "  The CUDA build found no card (the NVIDIA driver may be too old for it), so trying the Vulkan build."
-rmdir /s /q "%LLAMA%"
-
-:llama_vulkan
-call :fetch VULKAN "%LLAMA%"
-if errorlevel 1 goto :failed
-call :devices Vulkan
-if not errorlevel 1 (
-  set "BACKEND=vulkan"
-  goto :llama_done
-)
-call :say "  The Vulkan build found no card, so using the CPU build."
-rmdir /s /q "%LLAMA%"
-
-:llama_cpu
-call :fetch CPU "%LLAMA%"
-if errorlevel 1 goto :failed
-set "BACKEND=cpu"
-
-:llama_done
-if not exist "%LLAMA%\llama-server.exe" (
-  set "FAIL_HINT=llama-server.exe was not in the llama.cpp download."
-  goto :failed
-)
->"%LLAMA%\icecore-build.txt" echo %PIN_LLAMA_BUILD% %BACKEND%
-call :say "  llama.cpp %PIN_LLAMA_BUILD% (%BACKEND%) is ready."
-
-:probe
-if exist "%PROBE%\icecore-probe.exe" goto :step4
-if not defined PIN_PROBE_URL (
-  call :say "  icecore-probe is not released yet; the pages that need it will say so."
-  goto :step4
-)
-call :fetch PROBE "%PROBE%"
+if errorlevel 1 set "WANT=vulkan"
+if "%WANT%"=="cuda" call :say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
+if "%WANT%"=="vulkan" call :say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
+:llama_install
+call :install_llama %WANT%
 if errorlevel 1 goto :failed
 
 rem ---------- step 4: start ----------
@@ -349,6 +365,161 @@ if errorlevel 8 (
 if exist "%F_X%" rmdir /s /q "%F_X%"
 del /f /q "%F_FILE%"
 endlocal
+exit /b 0
+
+rem :is_current KEY DIR   errorlevel 0 when DIR holds the pinned download (or a copy from ICECORE_SOURCE)
+:is_current
+setlocal
+set "P_HAVE="
+if exist "%~2\icecore-pin.txt" set /p "P_HAVE=" <"%~2\icecore-pin.txt"
+call set "P_WANT=%%PIN_%~1_SHA%%"
+if not defined P_HAVE exit /b 1
+if "%P_HAVE%"=="source" exit /b 0
+if /i "%P_HAVE%"=="%P_WANT%" exit /b 0
+exit /b 1
+
+rem :update KEY DIR   replace DIR with the pinned download, or leave DIR as it is and give errorlevel 1
+:update
+if exist "%~2.new" rmdir /s /q "%~2.new"
+if exist "%~2.old" rmdir /s /q "%~2.old"
+call :fetch %~1 "%~2.new"
+if errorlevel 1 goto :update_failed
+call >"%~2.new\icecore-pin.txt" echo %%PIN_%~1_SHA%%
+if not exist "%~2" goto :update_in
+move "%~2" "%~2.old" >nul 2>&1
+if exist "%~2" goto :update_busy
+:update_in
+move "%~2.new" "%~2" >nul 2>&1
+if exist "%~2" (
+  if exist "%~2.old" rmdir /s /q "%~2.old"
+  exit /b 0
+)
+if exist "%~2.old" move "%~2.old" "%~2" >nul 2>&1
+:update_busy
+set "FAIL_HINT=Its files could not be replaced. If icecore is open in another window, close it and start again."
+:update_failed
+if exist "%~2.new" rmdir /s /q "%~2.new"
+exit /b 1
+
+rem :install_llama BACKEND   set up that build in LLAMA, or the next one that works here; errorlevel 1 = see FAIL_HINT
+:install_llama
+set "BACKEND=%~1"
+if exist "%LLAMA%" rmdir /s /q "%LLAMA%"
+if "%BACKEND%"=="vulkan" goto :install_vulkan
+if "%BACKEND%"=="cpu" goto :install_cpu
+call :fetch CUDA "%LLAMA%"
+if errorlevel 1 exit /b 1
+call :fetch CUDART "%LLAMA%"
+if errorlevel 1 exit /b 1
+call :devices CUDA
+if errorlevel 1 goto :install_no_cuda
+call :check_cuda
+if not errorlevel 1 goto :install_done
+goto :install_not_cuda
+:install_no_cuda
+if "%ASKED%"=="cuda" (
+  call :say "  Warning: the CUDA build found no card. It stays because you asked for it (ICECORE_BACKEND=cuda)."
+  goto :install_done
+)
+call :say "  The CUDA build found no card (the NVIDIA driver may be too old for it), so trying the Vulkan build."
+:install_not_cuda
+rmdir /s /q "%LLAMA%"
+set "BACKEND=vulkan"
+:install_vulkan
+call :fetch VULKAN "%LLAMA%"
+if errorlevel 1 exit /b 1
+call :devices Vulkan
+if not errorlevel 1 goto :install_done
+call :say "  The Vulkan build found no card, so using the CPU build."
+rmdir /s /q "%LLAMA%"
+set "BACKEND=cpu"
+:install_cpu
+call :fetch CPU "%LLAMA%"
+if errorlevel 1 exit /b 1
+:install_done
+if not exist "%LLAMA%\llama-server.exe" (
+  set "FAIL_HINT=llama-server.exe was not in the llama.cpp download."
+  exit /b 1
+)
+if defined ASKED >"%LLAMA%\icecore-asked.txt" echo %ASKED%
+>"%LLAMA%\icecore-build.txt" echo %PIN_LLAMA_BUILD% %BACKEND%
+call :say "  llama.cpp %PIN_LLAMA_BUILD% (%BACKEND%) is ready."
+exit /b 0
+
+rem :switch_llama BACKEND   replace a working folder; if that fails, the old build comes back
+:switch_llama
+move "%LLAMA%" "%LLAMA%.old" >nul 2>&1
+if exist "%LLAMA%" (
+  call :say "  The %INSTALLED% build is in use, so it stays for now. Close icecore's other window and start it again."
+  exit /b 0
+)
+call :install_llama %~1
+if not errorlevel 1 (
+  rmdir /s /q "%LLAMA%.old"
+  exit /b 0
+)
+if exist "%LLAMA%" rmdir /s /q "%LLAMA%"
+move "%LLAMA%.old" "%LLAMA%" >nul 2>&1
+call :say "  That did not work: %FAIL_HINT%"
+call :say "  The %INSTALLED% build is back in place, and icecore starts with it. The next start tries again."
+set "FAIL_HINT="
+exit /b 0
+
+rem :check_cuda   errorlevel 0 = use the CUDA build; 1 = it can't compute on the card, so use another one
+:check_cuda
+call :check_card
+if "%CARD%"=="works" exit /b 0
+if "%CARD%"=="unknown" (
+  call :say "  The CUDA build could not be tested on the card (%%WHY%%). Using it; the next start tests it again."
+  exit /b 0
+)
+if "%ASKED%"=="cuda" (
+  call :say "  Warning: the CUDA build can't compute on your card (%%WHY%%), so models won't run on it."
+  call :say "  It stays because you asked for it (ICECORE_BACKEND=cuda). To switch, start icecore with ICECORE_BACKEND=vulkan."
+  exit /b 0
+)
+call :say "  The CUDA build sees your card but can't compute on it (%%WHY%%), so trying the Vulkan build."
+exit /b 1
+
+rem :check_card   sets CARD (works, fails, unknown) and WHY
+rem A card being listed only means the driver knows its name. This makes the build compute something on it.
+:check_card
+set "CARD=unknown"
+set "WHY=this icecore-probe can't run the test"
+set "LIMIT=120"
+rem only a number of seconds counts (1 to 999)
+set "SECS="
+for /f "delims=0123456789" %%x in ("%ICECORE_CHECK_SECONDS%x") do if "%%x"=="x" set "SECS=%ICECORE_CHECK_SECONDS%"
+if not defined SECS set "SECS=0"
+if %SECS% GEQ 1 if %SECS% LEQ 999 set "LIMIT=%SECS%"
+if exist "%LOGS%\card-check.json" del /f /q "%LOGS%\card-check.json"
+if exist "%LOGS%\card-check-why.txt" del /f /q "%LOGS%\card-check-why.txt"
+setlocal
+set "PATH=%LLAMA%;%PATH%"
+rem first without the card: a probe that can't start, or is too old for this test, says nothing about the card
+"%PROBE%\icecore-probe.exe" help 2>nul | findstr /c:"\"check\"" >nul 2>&1
+if errorlevel 1 (
+  endlocal
+  exit /b 0
+)
+call :say "  Testing that the CUDA build can really compute on the card (usually a second or two, %LIMIT% at most) ..."
+"%PROBE%\icecore-probe.exe" check --backend CUDA --seconds %LIMIT% --llama-dir "%LLAMA%" --out "%LOGS%\card-check.json" --why "%LOGS%\card-check-why.txt" >>"%LOG%" 2>&1
+rem compare the number itself: Windows' crash codes are negative, and "if errorlevel 1" would call them a success
+endlocal & set "CARD_RC=%ERRORLEVEL%"
+>>"%LOG%" echo(%TIME% card test: exit code %CARD_RC%
+if exist "%LOGS%\card-check.json" type "%LOGS%\card-check.json" >>"%LOG%"
+if not "%CARD_RC%"=="0" goto :check_card_no
+findstr /c:"\"ok\": true" "%LOGS%\card-check.json" >nul 2>&1
+if errorlevel 1 goto :check_card_no
+set "CARD=works"
+call :say "  The CUDA build works on the card."
+rem remembered: later starts don't test again
+>"%LLAMA%\icecore-card-check.txt" echo %DATE% %TIME%
+exit /b 0
+:check_card_no
+set "WHY=the test crashed"
+if exist "%LOGS%\card-check-why.txt" set /p "WHY=" <"%LOGS%\card-check-why.txt"
+if not "%CARD_RC%"=="3" set "CARD=fails"
 exit /b 0
 
 rem :check_sha FILE EXPECTED NAME   errorlevel 0 = matches; 1 = refused (the file is deleted)
