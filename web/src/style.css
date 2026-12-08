@@ -280,11 +280,24 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
 .lx-key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: middle; margin: 0 3px 0 6px; }
 .lx-key.now { background: #fff; } .lx-key.before { background: var(--exp); }
 #info .kv { font-size: 12.5px; }
-/* the top bar on one line up to 1366 wide: a shorter colour key and model picker (same tooltips) */
-@media (max-width: 1560px) {
+/* the top bar on one line at every width above 980 (tools/check_screens.py tries them all): first a shorter colour key and
+   model picker (same tooltips), then smaller spaces, then no colour key. The picker gives way for the last few pixels. */
+@media (max-width: 1620px) {
   #topbar { gap: 14px; }
   #legend-real .lg-long { display: none; }
   #model-switch { max-width: 170px; }
   #topbar:has(#live-replays:not([hidden])) { gap: 10px; }   /* room for the replays button (Live off): the bar is */
   #live-replays .rp-long { display: none; }                   /* full at 1366, so only its symbol shows here */
+}
+@media (min-width: 981px) and (max-width: 1340px) {
+  #topbar, #topbar:has(#live-replays:not([hidden])) { gap: 8px; }
+  #modes a { padding: 6px 7px; }
+  #legend-real { padding: 3px 6px; }
+  #help-link { padding: 5px 7px; }
+  #model-switch { flex: 0 1 auto; min-width: 100px; }
+}
+@media (min-width: 981px) and (max-width: 1230px) {
+  #modes a { padding: 6px 5px; }
+  #legend-real { display: none; }
+  #help-link { margin-left: auto; }
 }

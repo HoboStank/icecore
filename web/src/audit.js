@@ -20,16 +20,47 @@ function auditView(name) {
   }
   return bad;
 }
+// the top bar at every width from 981 to 1920: a copy of it in a frame that gets one pixel wider at a time, with and
+// without the replays button, with a short and a very long model name. Lists the widths where an item is cut off, pushed
+// past the bar's edge or onto another item, or where the bar is more than one line.
+async function auditBar() {
+  const fr = document.createElement("iframe");
+  fr.style.cssText = "position:fixed;left:0;top:0;height:200px;border:0;visibility:hidden";
+  fr.srcdoc = `<!DOCTYPE html><style>${$("style").textContent}</style>${$("#topbar").outerHTML}`;
+  const ready = new Promise(res => fr.onload = res);
+  document.body.appendChild(fr);
+  await ready;
+  const d = fr.contentDocument, bar = d.querySelector("#topbar"), sel = d.querySelector("#model-switch"), rb = d.querySelector("#live-replays");
+  await Promise.all([...d.fonts].map(f => f.load()));
+  const bad = [];
+  for (const name of ["A model", "A model with a very long name that fills the whole box · Q4_K_M"]) for (const replays of [true, false]) {
+    sel.innerHTML = `<option>${name}</option>`;
+    rb.hidden = !replays;
+    fr.style.width = "1920px";
+    const line = bar.offsetHeight;
+    for (let w = 981; w <= 1920; w++) {
+      fr.style.width = w + "px";
+      const b = bar.getBoundingClientRect(), pad = parseFloat(fr.contentWindow.getComputedStyle(bar).paddingRight);
+      const k = [...bar.children].map(e => e.getBoundingClientRect()).filter(r => r.width);
+      const past = k[k.length - 1].right - (b.right - pad);
+      if (past > 0.5 || b.height > line + 1 || k.some((r, i) => i && r.left < k[i - 1].right - 0.5))
+        bad.push({ width: w, past: Math.round(past), replays, name });
+    }
+  }
+  fr.remove();
+  return bad;
+}
 async function runAudit() {
   const L0 = M.layers[0];
   const exL = M.layers.findIndex(L => L.ffn === "experts");
-  const routes = ["#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
+  const P = new URLSearchParams(location.search), wait = +(P.get("wait") || 120);
+  const bar = P.has("fit") || P.has("bar") ? await auditBar() : [];
+  const routes = P.has("bar") ? [] : ["#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
     ...M.layers.slice(0, 4).map(L => `#/layer/${L.il}`),
     ...[...new Set(M.layers.flatMap(L => L.partKeys.map(k => `#/layer/${L.il}/part/${k}`)))].slice(0, 40),
     ...(exL >= 0 ? [`#/layer/${exL}/expert/3`, `#/layer/${exL}/expert/3/neuron/0`] : [`#/layer/0/neuron/ffn/0`]),
     "#/start", "#/follow", "#/storage", "#/project", ...(API.online ? [] : ["#/live"]), "#/quiz", "#/help"];   // #/live online switches Live on
   const bad = [], fit = [];
-  const P = new URLSearchParams(location.search), wait = +(P.get("wait") || 120);
   for (const r of routes) {
     location.hash = r;
     await new Promise(res => setTimeout(res, wait));
@@ -50,7 +81,7 @@ async function runAudit() {
   for (const w of rngWords) if (src.includes(w)) bad.push({ view: "source", problem: "found " + w });
   const out = document.createElement("pre");
   out.id = "audit-result";
-  out.textContent = JSON.stringify({ routes: routes.length, model: M.name, problems: bad, fit, size: [innerWidth, innerHeight] });
+  out.textContent = JSON.stringify({ routes: routes.length, model: M.name, problems: bad, fit, bar, size: [innerWidth, innerHeight] });
   document.body.appendChild(out);
   document.title = "AUDIT DONE";
 }
