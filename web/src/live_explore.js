@@ -41,14 +41,17 @@ const lxHow = () => `the router's own pick, read by icecore-probe from llama.cpp
   ` (this run's picks)`;
 
 // ---- the switch ----
+const LX_TIP = $("#live-switch").dataset.tip;
 function lxBar() {
   const sw = $("#live-switch");
   const on = !!(LX.state && LX.state.on), loading = LX.busy || (LX.state && ["loading", "measuring"].includes(LX.state.phase));
   sw.classList.toggle("on", on || loading);
   sw.classList.toggle("busy", !!loading);
   sw.setAttribute("aria-checked", on ? "true" : "false");
-  sw.disabled = !API.online;
-  if (!API.online) sw.dataset.tip = "Live needs the icecore helper: start icecore to use it.";
+  // grey until one of your models is open (template.html starts it grey); Live that is already on can always go off
+  sw.disabled = !API.online || (!STATE.modelId && !on);
+  sw.dataset.tip = !API.online ? "Live needs the icecore helper: start icecore to use it."
+    : sw.disabled ? "Live needs one of your own models: open one first." : LX_TIP;
   const explore = !!(CURRENT_ROUTE && LX_EXPLORE.has(CURRENT_ROUTE.view)), replay = lxReplaying();
   if (API.online && LX.savedFor !== lxOpenPath()) lxLoadSaved();
   // Live off: earlier answers of the open model can play again without loading it
@@ -137,7 +140,7 @@ $("#live-replays").addEventListener("click", lxReplayList);
 $("#dk-close").addEventListener("click", lxCloseReplay);
 
 async function lxSwitch(on) {
-  if (LX.busy || !API.online) return;
+  if (LX.busy || !API.online || (on && !STATE.modelId)) return;     // no model open: #/live gets here too
   LX.busy = true; LX.err = "";
   lxStop();
   if (LX.replay) lxClear();

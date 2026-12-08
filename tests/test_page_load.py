@@ -1,5 +1,5 @@
 """The page while it loads, in a headless Chrome or Edge: a request that gets no answer must not leave it on the built-in
-example without a word. The server is the helper's own, with stand-in answers: no model file is read and no engine runs.
+example without a word, and Live waits until a model is open. The server is the helper's own, with stand-in answers: no model file is read and no engine runs.
 
 Needs the built page (python tools/build.py) and a browser; skipped without them."""
 import html
@@ -68,12 +68,12 @@ def load(tmp_path, monkeypatch):
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    def go(script, path="", times=0, models=True, route="#/model"):
+    def go(script, path="", times=0, models=True, route="#/model", before=""):
         if not models:
             found.clear()
         mark = '<script id="demo-data"'
         assert page.count(mark) == 1
-        built.write_text(page.replace(mark, DRIVER % (json.dumps({"path": path, "times": times}), script) + mark), encoding="utf-8")
+        built.write_text(page.replace(mark, DRIVER % (json.dumps({"path": path, "times": times}), script) + f"<script>{before}</script>" + mark), encoding="utf-8")
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as prof:
             out = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-sandbox", f"--user-data-dir={prof}", "--window-size=1366,768",
                                   "--virtual-time-budget=20000", "--dump-dom", f"http://127.0.0.1:{httpd.server_address[1]}/{route}"],
@@ -103,3 +103,23 @@ def test_no_answer_at_all_is_said_and_can_be_tried_again(load, path):
     assert bad["id"] is None and "built-in example" in bad["note"]
     assert "built-in example" in bad["list"]        # not a model that isn't open, and not "no models found"
     assert (good["open"], good["id"], good["note"], good["list"]) == (NAME, "abc", "", NAME)
+
+
+CLICK = "document.querySelector('#live-switch').click(); await pause(300); look();"
+
+
+def test_live_waits_until_a_model_is_open(load):
+    """Clicked while the model list is still on its way, Live used to send an empty model id."""
+    hold = "const f = window.fetch; window.fetch = (u, o) => u === '/api/models' ? new Promise(r => window.letGo = r).then(() => f(u, o)) : f(u, o);"
+    script = "await until(() => API.online && window.letGo);" + CLICK + "letGo(); await until(() => STATE.modelId && CURRENT_ROUTE); await pause(100);" + CLICK
+    (early, ready), sent = load(script, before=hold)
+    assert early["id"] is None and early["grey"]
+    assert ready["id"] == "abc" and not ready["grey"]
+    assert sent == [["/api/live/on", {"id": "abc"}]]
+
+
+@pytest.mark.parametrize("route", ["#/model", "#/live"])
+def test_live_stays_off_without_a_model(load, route):
+    (s,), sent = load("await until(() => CURRENT_ROUTE); await pause(500);" + CLICK, models=False, route=route)
+    assert s["grey"] and "open one first" in s["tip"] and s["note"] == "" and s["list"] == "no models found yet"
+    assert sent == []
