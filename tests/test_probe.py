@@ -249,6 +249,21 @@ def tensor_names(path):
     return [t.name for t in read_gguf(path).tensors]
 
 
+def test_a_word_table_loaded_twice_is_counted_twice(tmp_path, monkeypatch):
+    """Without an output table of its own, the word table is in normal memory and on the card, under one name."""
+    pytest.importorskip("gguf")
+    card = standin.Card(LIB)
+    if not card.available():
+        pytest.skip("no test build of the probe (probe/README.md, A stand-in card)")
+    model = standin.make_moe(str(tmp_path / "tied.gguf"), tied=True)
+    with card:
+        for k, v in card.env.items():
+            monkeypatch.setenv(k, v)
+        on = probe.trace(model, "one", ngl=5, check=False)["weights_on"]
+    names = tensor_names(model)
+    assert {p["system_memory"]: p["tensors"] for p in on["places"]} == {True: 1, False: len(names)}
+
+
 def test_every_tensor_is_where_the_plan_says_on_a_stand_in_card(tiny, monkeypatch):
     """Checked twice: from the loaded tensors (weights_on), and against llama.cpp's own log of what it moved."""
     card = standin.Card(LIB)

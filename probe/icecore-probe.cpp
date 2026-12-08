@@ -695,7 +695,9 @@ struct trace_state {
     bool passive = false;        // check pass: observe nothing
     bool discover = false;       // discovery pass: observe nothing, record the graph's node names
     std::vector<std::string> seen_names;
-    std::map<std::string, const ggml_tensor *> weights;      // the model's tables the graph uses, from the discovery pass
+    // the model's tables the graph uses, from the discovery pass. A name can be there twice: a word table that is also
+    // the output table is loaded once in system memory and once on the card.
+    std::set<std::pair<std::string, const ggml_tensor *>> weights;
     std::map<std::string, std::pair<int, int>> router_end;   // node name -> (layer, rank in W_NAMES)
     int64_t out_row_values = 0;  // values per token of the layer output, measured on layer 0 (never cropped)
     int64_t n_used = 0;          // experts per token, from the first ffn_moe_topk seen
@@ -828,7 +830,7 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
         for (int k = 0; k < GGML_MAX_SRC; ++k) {
             const ggml_tensor * w = t->src[k];
             while (w && w->view_src) w = w->view_src;
-            if (w && w->buffer && ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) s->weights[w->name] = w;
+            if (w && w->buffer && ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) s->weights.insert({ w->name, w });
         }
         return false;
     }

@@ -17,7 +17,7 @@ EXE = ".exe" if sys.platform == "win32" else ""
 PROBE = os.environ.get("ICECORE_TEST_RPC_PROBE") or os.path.join(ROOT, "build", "probe-rpc", "icecore-probe" + EXE)
 
 
-def make_moe(path, layers=4, embd=64, ff=128, experts=8, used=2, heads=4):
+def make_moe(path, layers=4, embd=64, ff=128, experts=8, used=2, heads=4, tied=False):
     import gguf
     import numpy as np
     rng = np.random.default_rng(7)
@@ -56,7 +56,8 @@ def make_moe(path, layers=4, embd=64, ff=128, experts=8, used=2, heads=4):
         w.add_tensor(name, np.ones(n, dtype=np.float32))
     table("token_embd.weight", len(pieces), embd)
     ones("output_norm.weight", embd)
-    table("output.weight", len(pieces), embd)
+    if not tied:                 # tied: the word table is the output table too, as in many small models
+        table("output.weight", len(pieces), embd)
     for i in range(layers):
         b = "blk.%d." % i
         for n in ("attn_norm", "ffn_norm"):
