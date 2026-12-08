@@ -130,9 +130,15 @@ function fitPane() {
     fitPane();
   }
 }
+// the top bar with a font wider than Windows' own: if "Start here" fell to a second line, use less space (.tight)
+function fitBar(bar = $("#topbar")) {
+  const first = $(".brand", bar), last = $("#help-link", bar);
+  bar.classList.remove("tight");
+  bar.classList.toggle("tight", last.offsetTop > first.offsetTop + first.offsetHeight);
+}
 function fitSoon() {
   clearTimeout(FIT.timer);
-  FIT.timer = setTimeout(() => { fitPane(); fitInfo(); }, 60);
+  FIT.timer = setTimeout(() => { fitBar(); fitPane(); fitInfo(); }, 60);
 }
 window.addEventListener("resize", () => { FIT.zoom = 1; $("#dock").classList.remove("compact"); fitSoon(); });
 new MutationObserver(() => fitSoon()).observe($("#stage"), { childList: true, subtree: true });

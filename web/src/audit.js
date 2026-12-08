@@ -40,6 +40,7 @@ async function auditBar() {
     const line = bar.offsetHeight;
     for (let w = 981; w <= 1920; w++) {
       fr.style.width = w + "px";
+      fitBar(bar);
       const b = bar.getBoundingClientRect(), pad = parseFloat(fr.contentWindow.getComputedStyle(bar).paddingRight);
       const k = [...bar.children].map(e => e.getBoundingClientRect()).filter(r => r.width);
       const past = Math.max(...k.map(r => r.right)) - (b.right - pad);
@@ -50,6 +51,8 @@ async function auditBar() {
   fr.remove();
   return bad;
 }
+// ?wide=1: the same checks with Verdana, as wide as some Linux fonts
+if (new URLSearchParams(location.search).has("wide")) $("style").textContent = $("style").textContent.replaceAll('"Segoe UI"', "Verdana");
 async function runAudit() {
   const L0 = M.layers[0];
   const exL = M.layers.findIndex(L => L.ffn === "experts");

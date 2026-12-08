@@ -36,11 +36,12 @@ def test_every_rule_has_a_clean_selector():
 
 
 @pytest.mark.skipif(not os.path.isfile(PAGE) or not find_browser(), reason="needs the built page and Chrome or Edge")
-def test_the_top_bar_fits_at_every_width():
-    """981 to 1920, one by one, in the built page (auditBar in web/src/audit.js): "Start here" is never cut off,
-    and with Windows' own font the bar stays on one line."""
+@pytest.mark.parametrize("wide", [False, True])
+def test_the_top_bar_fits_at_every_width(wide):
+    """981 to 1920, one by one, in the built page (auditBar in web/src/audit.js): "Start here" is never cut off. The bar
+    stays on one line: at every width with Windows' own font, at the three usual sizes with a wider one."""
     with open(CSS, encoding="utf-8") as fh, open(PAGE, encoding="utf-8") as page:
         assert fh.read().split("*/")[-1] in page.read(), "web/dist/index.html is older than web/src: run python tools/build.py"
-    res = audit(find_browser(), "file:///" + PAGE.replace("\\", "/").lstrip("/") + "?bar=1&x=1#/model", (1366, 768))
+    res = audit(find_browser(), "file:///" + PAGE.replace("\\", "/").lstrip("/") + f"?bar=1{'&wide=1' * wide}#/model", (1366, 768))
     assert res, "the check did not finish"
-    assert bar_faults(res) == []
+    assert bar_faults(res, wide or sys.platform != "win32") == []

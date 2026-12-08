@@ -57,7 +57,7 @@ function lxBar() {
   // Live off: earlier answers of the open model can play again without loading it
   const rb = $("#live-replays");
   const rbShow = API.online && explore && !on && !loading && LX.saved.length > 0;
-  if (rb.hidden === rbShow) rb.hidden = !rbShow;
+  if (rb.hidden === rbShow) { rb.hidden = !rbShow; fitSoon(); }
   rb.classList.toggle("on", replay);
   const dock = $("#dock");
   const show = API.online && (on || loading || LX.err || replay) && explore;

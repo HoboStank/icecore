@@ -282,7 +282,8 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
 #info .kv { font-size: 12.5px; }
 /* the top bar on one line at every width above 980 (tools/check_screens.py tries them all): first a shorter colour key and
    model picker (same tooltips), then smaller spaces, then no colour key. The picker gives way for the last few pixels.
-   With a wider font than Windows' own it may take a second line (flex-wrap), so nothing is ever cut off. */
+   With a wider font than Windows' own, fitBar (app.js) adds .tight; if even that is too wide, the bar takes a second line
+   (flex-wrap), so nothing is ever cut off. */
 @media (max-width: 1620px) {
   #topbar { gap: 14px; }
   #legend-real .lg-long { display: none; }
@@ -302,4 +303,12 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
   #model-switch { max-width: min(170px, 100vw - 866px); }
   #legend-real { display: none; }
   #help-link { margin-left: auto; }
+}
+@media (min-width: 981px) {
+  #topbar.tight { gap: 6px !important; }
+  .tight .lg-long, .tight .rp-long { display: none; }
+  .tight #modes a { padding: 6px 5px; }
+  .tight #legend-real { padding: 3px 6px; }
+  .tight #help-link { padding: 5px 7px; }
+  .tight #model-switch { max-width: min(120px, 100vw - 866px); }
 }
