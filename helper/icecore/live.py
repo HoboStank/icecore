@@ -45,6 +45,17 @@ class LiveError(RuntimeError):
     """Shown on the page in plain words."""
 
 
+def _stop_on_several_cards(argv):
+    """A plan that spreads the model over several cards: say so, and how to give Live one card."""
+    for i, a in enumerate(argv):
+        if a in _SEVERAL_CARDS:
+            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and Live can't "
+                            "follow such a plan yet. Let icecore use one card: close it, set CUDA_VISIBLE_DEVICES=0 (NVIDIA "
+                            "build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first card, "
+                            "1 the second. What doesn't fit on that card then stays in normal memory."
+                            % " ".join(argv[i:i + 2]))
+
+
 def settings_from_fit(argv):
     """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments)."""
     _stop_on_several_cards(argv)
@@ -64,17 +75,6 @@ def settings_from_fit(argv):
     if out.get("-ngl") in ("-1", "all", "auto"):
         out["-ngl"] = "999"   # every layer on the card
     return out
-
-
-def _stop_on_several_cards(argv):
-    """A plan that spreads the model over several cards: say so, and how to give Live one card."""
-    for i, a in enumerate(argv):
-        if a in _SEVERAL_CARDS:
-            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and Live can't "
-                            "follow such a plan yet. Let icecore use one card: close it, set CUDA_VISIBLE_DEVICES=0 (NVIDIA "
-                            "build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first card, "
-                            "1 the second. What doesn't fit on that card then stays in normal memory."
-                            % " ".join(argv[i:i + 2]))
 
 
 def _now():
