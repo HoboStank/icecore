@@ -7,6 +7,7 @@ local/models (tools/fetch_test_models.py).
 """
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -15,6 +16,7 @@ import pytest
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "helper"))
 
+import standin  # noqa: E402
 from icecore import probe  # noqa: E402
 
 EXE = probe.find_probe()
@@ -192,3 +194,86 @@ def test_live_picks_equal_a_trace_of_the_same_text():
         for e in steps:
             assert e["experts"][L["layer"]] == L["router"]["experts"][e["pos"]]
             assert all(abs(x - y) < 1e-3 for x, y in zip(e["weights"][L["layer"]], L["router"]["weights"][e["pos"]]))
+
+
+def test_the_released_probe_cannot_connect_to_anything():
+    """The stand-in card's few lines are in the test build only."""
+    words = (b"ICECORE_TEST_RPC_PORT", b"ggml_backend_rpc_add_server")
+    with open(EXE, "rb") as fh:
+        released = fh.read()
+    assert not any(w in released for w in words)
+    if os.path.isfile(standin.PROBE):              # the same look does find them where they are
+        with open(standin.PROBE, "rb") as fh:
+            test_build = fh.read()
+        assert all(w in test_build for w in words)
+
+
+# ---- a model bigger than the card: -ot plans ----
+def test_devices_have_a_bus_id_or_none():
+    found = probe.devices(llama_dir=LIB)
+    assert [d["type"] for d in found].count("cpu") == 1
+    for d in found:
+        assert d["name"] and d["memory_total_bytes"] > 0
+        assert d["bus_id"] is None if d["type"] == "cpu" else "bus_id" in d
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    pytest.importorskip("gguf")
+    return standin.make_moe(str(tmp_path_factory.mktemp("moe") / "tiny.gguf"))
+
+
+def test_a_bad_ot_plan_gets_a_plain_message(tiny):
+    for plan, says in (("blk", "takes pattern=place"), ("=CPU", "takes pattern=place"),
+                       ("blk=Mars", "no place called 'Mars' \\(it has: CPU"), ("blk(=CPU", "not a pattern")):
+        with pytest.raises(probe.ProbeError, match=says):
+            probe.trace(tiny, "one", override_tensor=plan)
+
+
+def picks(ev):
+    return [(e["phase"], e["token"]["id"], e["experts"], e["weights"]) for e in ev if e.get("phase") in ("read", "write")]
+
+
+def test_ot_and_n_cpu_moe_are_the_same_plan(tiny):
+    req = [{"prompt": "one two ice core", "max": 24}]
+    plain = live(tiny, req, "-ngl", "5")
+    moe = live(tiny, req, "-ngl", "5", "--n-cpu-moe", "2")
+    ot = live(tiny, req, "-ngl", "5", "-ot", standin.like_the_calculator([0, 1]))
+    assert plain[0]["weights_on"]["plan"] is None
+    assert moe[0]["weights_on"] == ot[0]["weights_on"] and ot[0]["weights_on"]["plan"]["not_as_planned"] == []
+    assert len(picks(ot)) > 24 and picks(moe) == picks(ot)
+
+
+def tensor_names(path):
+    from icecore.gguf import read_gguf
+    return [t.name for t in read_gguf(path).tensors]
+
+
+def test_every_tensor_is_where_the_plan_says_on_a_stand_in_card(tiny, monkeypatch):
+    """Checked twice: from the loaded tensors (weights_on), and against llama.cpp's own log of what it moved."""
+    card = standin.Card(LIB)
+    if not card.available():
+        pytest.skip("no test build of the probe (probe/README.md, A stand-in card)")
+    plan = standin.like_the_calculator([2, 3], partial=1)
+    names = tensor_names(tiny)
+    want = standin.planned(names, plan)
+    assert len(want) == 9 and "blk.1.ffn_gate_inp.weight" in want      # the partial layer's router stays behind too
+    with card:
+        for k, v in card.env.items():
+            monkeypatch.setenv(k, v)
+        d = probe.trace(tiny, "one two ice core", ngl=5, override_tensor=plan)
+        assert d["observation_check"]["logits_identical"] is True
+        env = dict(os.environ, PATH=LIB + os.pathsep + os.environ.get("PATH", ""), LD_LIBRARY_PATH=LIB)
+        log = subprocess.run([standin.PROBE, "trace", "-m", tiny, "-p", "one", "-ngl", "5", "-ot", plan, "-v", "--llama-dir", LIB],
+                             capture_output=True, env=env, timeout=300).stderr.decode("utf-8", "replace")
+    on = d["weights_on"]
+    ram = {p["name"] for p in on["places"] if p["system_memory"]}
+    gpu = [p for p in on["places"] if not p["system_memory"]]
+    assert len(gpu) == 1 and gpu[0]["name"].startswith("RPC0")
+    assert {n for place, ns in on["plan"]["tensors"].items() for n in ns if place in ram} == set(want)
+    assert on["plan"]["not_as_planned"] == [] and set(on["plan"]["tensors"]) <= ram
+    # everything else is on the card, except the word table, which llama.cpp always keeps in normal memory
+    assert sum(p["tensors"] for p in on["places"]) == len(names)
+    assert gpu[0]["tensors"] == len(names) - len(want) - 1
+    moved = dict(re.findall(r"tensor (\S+) \(.*?\) buffer type overridden to (\S+)", log))
+    assert set(moved) == set(want) and all(v.startswith("CPU") for v in moved.values())
