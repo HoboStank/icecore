@@ -36,7 +36,9 @@ TERMINAL = ("done", "error")
 
 # llama-fit-params' arguments that Live understands, and the probe's name for each
 _FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
-              "--n-cpu-moe": "--n-cpu-moe", "-ncmoe": "--n-cpu-moe", "-fa": "-fa", "--flash-attn": "-fa"}
+              "--n-cpu-moe": "--n-cpu-moe", "-ncmoe": "--n-cpu-moe", "-fa": "-fa", "--flash-attn": "-fa",
+              "-ot": "-ot", "--override-tensor": "-ot"}      # which tables stay in normal memory: passed on unchanged
+_SEVERAL_CARDS = ("-ts", "--tensor-split")
 
 
 class LiveError(RuntimeError):
@@ -45,6 +47,7 @@ class LiveError(RuntimeError):
 
 def settings_from_fit(argv):
     """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments)."""
+    _stop_on_several_cards(argv)
     out, i, unknown = {}, 0, []
     while i < len(argv):
         a = argv[i]
@@ -55,10 +58,23 @@ def settings_from_fit(argv):
             unknown.append(a)
             i += 1
     if unknown:
-        raise LiveError("llama.cpp's fit calculator chose settings Live can't use yet: " + " ".join(unknown))
+        raise LiveError("llama.cpp's fit calculator chose settings Live can't use yet: " + " ".join(unknown) + ". Use the "
+                        "llama.cpp that icecore installs (not another one through ICECORE_LLAMA_DIR), or try a smaller "
+                        "file of this model.")
     if out.get("-ngl") in ("-1", "all", "auto"):
         out["-ngl"] = "999"   # every layer on the card
     return out
+
+
+def _stop_on_several_cards(argv):
+    """A plan that spreads the model over several cards: say so, and how to give Live one card."""
+    for i, a in enumerate(argv):
+        if a in _SEVERAL_CARDS:
+            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and Live can't "
+                            "follow such a plan yet. Let icecore use one card: close it, set CUDA_VISIBLE_DEVICES=0 (NVIDIA "
+                            "build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first card, "
+                            "1 the second. What doesn't fit on that card then stays in normal memory."
+                            % " ".join(argv[i:i + 2]))
 
 
 def _now():
@@ -334,7 +350,7 @@ class Session:
                   "pid": proc.pid if proc is not None and proc.poll() is None else None,
                   "answer": self.cur.meta.get("id") if self.cur is not None and self.cur.kind == "answer" else None}
             if self.ready:
-                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "load_ms")}
+                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "load_ms")}
         if self.phase in ("crashed",):
             st["log_tail"] = self._tail(8)
         return st

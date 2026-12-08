@@ -14,6 +14,22 @@ _BREAK = re.compile(r"common_memory_breakdown_print: \|\s+-\s+(?P<dev>.+?)\s+\|\
 _NUMS = re.compile(r"-?\d+")
 
 
+def split_args(line):
+    """The calculator's line as a list of arguments. It puts quote marks around an -ot plan, for a shell to take off;
+    nothing here is a shell, so they come off here. A backslash is an ordinary character (the plan's patterns have them)."""
+    out, cur, quoted, started = [], "", False, False
+    for ch in line:
+        if ch == '"':
+            quoted, started = not quoted, True
+        elif ch.isspace() and not quoted:
+            if started:
+                out.append(cur)
+            cur, started = "", False
+        else:
+            cur, started = cur + ch, True
+    return out + [cur] if started else out
+
+
 def _parse_breakdown(lines):
     """Rows of llama.cpp's memory breakdown table: device, total, free, self (model + context + compute)."""
     out = []
@@ -46,6 +62,6 @@ def fit(llama_dir, model_path, extra_args=(), timeout=600):
     args = out[-1] if out else ""
     notes = [ln.split(": ", 2)[-1] for ln in err if "common_params_fit_impl" in ln or "common_fit_params" in ln]
     devices = [ln.split("using device ", 1)[1] for ln in err if "using device " in ln]
-    return {"ok": p.returncode == 0 and bool(args), "args": args, "argv": args.split(), "breakdown": _parse_breakdown(err),
+    return {"ok": p.returncode == 0 and bool(args), "args": args, "argv": split_args(args), "breakdown": _parse_breakdown(err),
             "notes": notes, "devices": devices, "returncode": p.returncode, "command": " ".join([EXE, "-m", "<model>", *extra_args]),
             "tail": err[-6:] if p.returncode else []}
