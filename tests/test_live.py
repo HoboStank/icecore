@@ -287,7 +287,7 @@ def test_live_follows_an_ot_plan(tmp_path, monkeypatch, card):
         pytest.skip("no test build of the probe (probe/README.md, A stand-in card)")
     s = None
     with rig if card else contextlib.nullcontext():      # the stand-in card stops, also when the test fails
-        for k, v in (rig.env if card else {}).items():
+        for k, v in (rig.env if card else standin.NO_REAL_CARD).items():
             monkeypatch.setenv(k, v)
         try:
             s, st = on_with_plan(tmp_path, monkeypatch, model, CPU, '-c 2048 -ngl 5 -ot "%s"' % PLAN)

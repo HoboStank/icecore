@@ -97,6 +97,10 @@ def like_the_calculator(layers, partial=None):
     return ",".join(items)
 
 
+# Hides the real graphics cards from llama.cpp, so these tests mean the same with a CUDA build as with the CPU build.
+NO_REAL_CARD = {"CUDA_VISIBLE_DEVICES": "-1"}
+
+
 class Card:
     """with Card(llama_dir) as card: the stand-in card runs; card.env is what the probe and llama.cpp's tools need."""
 
@@ -111,13 +115,13 @@ class Card:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
-        env = dict(os.environ)
+        env = dict(os.environ, **NO_REAL_CARD)
         if sys.platform != "win32":
             env["LD_LIBRARY_PATH"] = self.dir
-        self.proc = subprocess.Popen([self.exe, "-H", "127.0.0.1", "-p", str(self.port)], cwd=self.dir, env=env,
+        self.proc = subprocess.Popen([self.exe, "-d", "CPU", "-H", "127.0.0.1", "-p", str(self.port)], cwd=self.dir, env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.name = "RPC0"
-        self.env = {"ICECORE_PROBE": PROBE, "ICECORE_TEST_RPC_PORT": str(self.port),
+        self.env = {**NO_REAL_CARD, "ICECORE_PROBE": PROBE, "ICECORE_TEST_RPC_PORT": str(self.port),
                     "LLAMA_ARG_RPC": "127.0.0.1:%d" % self.port}
         t0 = time.time()
         while time.time() - t0 < 30:
