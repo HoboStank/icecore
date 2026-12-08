@@ -5,6 +5,7 @@ Every value is {"value": v, "kind": "measured", "how": "..."} (with "unit" where
 
 Graphics cards and their total / free memory come from llama.cpp's own `llama-server --list-devices`; busy %,
 temperature and memory in use come from NVML (NVIDIA's own library, loaded with ctypes), so only on NVIDIA cards.
+The two are matched by name; when a name fits more than one NVML card, by PCI bus id (`icecore-probe devices`).
 """
 import ctypes
 import datetime
@@ -15,7 +16,7 @@ import shutil
 import subprocess
 import sys
 
-from . import winrt
+from . import probe, winrt
 
 IS_WIN = os.name == "nt"
 
@@ -248,6 +249,12 @@ class _NvMem2(ctypes.Structure):
                 ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
 
 
+class _NvPci(ctypes.Structure):      # nvmlPciInfo_t
+    _fields_ = [("busIdLegacy", ctypes.c_char * 16), ("domain", ctypes.c_uint), ("bus", ctypes.c_uint),
+                ("device", ctypes.c_uint), ("pciDeviceId", ctypes.c_uint), ("pciSubSystemId", ctypes.c_uint),
+                ("busId", ctypes.c_char * 32)]
+
+
 class _NvUtil(ctypes.Structure):
     _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
 
@@ -288,7 +295,10 @@ def read_nvml():
             name = ctypes.create_string_buffer(96)
             lib.nvmlDeviceGetName(h, name, 96)
             how = f"NVML ({os.path.basename(libname)}) "
-            d = {"index": i, "name": name.value.decode("utf-8", "replace")}
+            d = {"index": i, "name": name.value.decode("utf-8", "replace"), "bus": None}
+            pci = _NvPci()
+            if hasattr(lib, "nvmlDeviceGetPciInfo_v3") and lib.nvmlDeviceGetPciInfo_v3(h, ctypes.byref(pci)) == 0:
+                d["bus"] = bus_key(pci.busId.decode("ascii", "replace"))
             mem, fn = None, None
             if hasattr(lib, "nvmlDeviceGetMemoryInfo_v2"):   # v2 keeps the driver's reserved part out of "used",
                 m2 = _NvMem2()                                # as nvidia-smi does
@@ -341,6 +351,45 @@ def _is_nvidia(d):
     return d["id"].startswith("CUDA") or "nvidia" in d["name"].lower()
 
 
+_BUS = re.compile(r"^([0-9a-f]+):([0-9a-f]+):([0-9a-f]+)\.[0-9a-f]+", re.I)
+
+
+def bus_key(bus_id):
+    """(domain, bus, device) from a PCI bus id, or None. NVML writes "00000000:01:00.0", llama.cpp "0000:01:00.0"."""
+    m = _BUS.match(bus_id or "")
+    return tuple(int(x, 16) for x in m.groups()) if m else None
+
+
+def _bus_ids(llama_dir):
+    """llama.cpp's device name ("CUDA0") -> bus_key, from icecore-probe; {} when it can't say (an older probe, none)."""
+    try:
+        found = probe.devices(home=os.path.dirname(os.path.abspath(llama_dir)), llama_dir=llama_dir)
+    except (probe.ProbeError, OSError):
+        return {}
+    return {d["name"]: bus_key(d.get("bus_id")) for d in found}
+
+
+def _same_name(d, n):
+    return n["name"] in d["name"] or d["name"] in n["name"]
+
+
+def match_nvml(devs, nv, bus_ids):
+    """Which NVML card each llama.cpp device is -> {device id: (NVML card, how it was matched)}.
+
+    By name, as long as every name fits one NVML card at most. Otherwise bus_ids() is asked and the PCI bus id decides.
+    Where one side has no bus id, the name does, in index order; two different bus ids are never matched."""
+    ids = bus_ids() if any(sum(_same_name(d, n) for n in nv) > 1 for d in devs) else {}
+    out, used = {}, set()
+    for how, fits in (("bus id", lambda d, n: ids.get(d["id"]) is not None and ids[d["id"]] == n.get("bus")),
+                      ("name", lambda d, n: _same_name(d, n) and (ids.get(d["id"]) is None or n.get("bus") is None))):
+        for d in devs:
+            n = next((n for n in nv if n["index"] not in used and d["id"] not in out and fits(d, n)), None)
+            if n:
+                out[d["id"]] = (n, how)
+                used.add(n["index"])
+    return out
+
+
 def read_gpus(llama_dir=None):
     llama_dir = llama_dir or default_llama_dir()
     gpus, note = [], None
@@ -356,21 +405,16 @@ def read_gpus(llama_dir=None):
             nv = read_nvml()
         except OSError as e:
             nv_err = str(e)
-    used = set()
-    for i, d in enumerate(devs):
+    matched = match_nvml(devs, nv, lambda: _bus_ids(llama_dir))
+    for d in devs:
         how = f"{cmd} ({os.path.basename(os.path.normpath(llama_dir))} build)"
         g = {"id": d["id"], "name": measured(d["name"], how),
              "total_mib": measured(d["total_mib"], how, "MiB"), "free_mib": measured(d["free_mib"], how, "MiB")}
-        match = None
-        for n in nv:
-            if n["index"] not in used and (n["name"] in d["name"] or d["name"] in n["name"]):
-                match = n
-                used.add(n["index"])
-                break
+        match, by = matched.get(d["id"], (None, None))
         if match:
             for k in ("busy_pct", "temp_c", "used_mib"):
                 g[k] = match[k]
-            g["nvml_index"] = match["index"]
+            g["nvml_index"], g["nvml_matched_by"] = match["index"], by
         else:
             why = (f"NVML did not answer: {nv_err or 'card not found'}"
                    if _is_nvidia(d) else
