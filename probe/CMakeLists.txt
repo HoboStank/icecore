@@ -27,6 +27,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(icecore-probe icecore-probe.cpp)
 target_include_directories(icecore-probe PRIVATE "${LLAMA_SRC}/include" "${LLAMA_SRC}/ggml/include")
 target_compile_definitions(icecore-probe PRIVATE ICECORE_LLAMA_BUILD="${ICECORE_LLAMA_BUILD}")
+# tests only, never for a release: lets the probe use llama.cpp's ggml-rpc-server on this PC as a stand-in card (README.md)
+option(ICECORE_TEST_RPC "test build: connect to the stand-in card on 127.0.0.1:ICECORE_TEST_RPC_PORT" OFF)
+if(ICECORE_TEST_RPC)
+    target_compile_definitions(icecore-probe PRIVATE ICECORE_TEST_RPC)
+endif()
 
 # the three libraries the probe calls: llama (model, context, tokenizer), ggml (backend loader and devices),
 # ggml-base (tensors, type decoders, gguf reader); the backends (CPU variants, CUDA, Vulkan) are loaded at run time

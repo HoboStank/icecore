@@ -2,6 +2,7 @@
 switch off (proof L-4: Live off leaves no model process). The engine tests skip when icecore-probe, llama.cpp's
 libraries or the test models are not on this machine; the MoE test on the graphics card needs ICECORE_TEST_MOE=1.
 """
+import contextlib
 import http.client
 import json
 import os
@@ -16,7 +17,8 @@ import pytest
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "helper"))
 
-from icecore import live, probe  # noqa: E402
+import standin  # noqa: E402
+from icecore import fit, live, probe  # noqa: E402
 from icecore.server import serve  # noqa: E402
 
 EXE = probe.find_probe()
@@ -46,8 +48,27 @@ def test_settings_from_the_fit_calculator():
     assert live.settings_from_fit(["-c", "8192", "-ngl", "-1"]) == {"-c": "8192", "-ngl": "999"}
     assert live.settings_from_fit(["--ctx-size", "4096", "--n-gpu-layers", "20", "--n-cpu-moe", "12", "-fa", "on"]) == \
         {"-c": "4096", "-ngl": "20", "--n-cpu-moe": "12", "-fa": "on"}
-    with pytest.raises(live.LiveError, match="can't use yet: -ts 1,1"):
-        live.settings_from_fit(["-c", "8192", "-ts", "1,1"])
+
+
+PLAN = standin.like_the_calculator([2, 3], partial=1)
+
+
+def test_a_plan_for_a_model_bigger_than_the_card_is_passed_on_unchanged():
+    line = '-c 8192 -ngl 5 -ot "%s"' % PLAN                       # what llama-fit-params prints, quote marks and all
+    assert fit.split_args(line) == ["-c", "8192", "-ngl", "5", "-ot", PLAN]
+    assert live.settings_from_fit(fit.split_args(line)) == {"-c": "8192", "-ngl": "5", "-ot": PLAN}
+    assert fit.split_args("  -c 8192   -ngl -1 ") == ["-c", "8192", "-ngl", "-1"]      # no quote marks: as before
+    assert fit.split_args('-a "" b') == ["-a", "", "b"] and fit.split_args("") == []
+
+
+def test_settings_live_cannot_use_say_what_to_do():
+    with pytest.raises(live.LiveError) as e:                       # the calculator's form for two cards
+        live.settings_from_fit(fit.split_args('-c 8192 -ngl 49 -ts 20,29 -ot "blk\\.20\\.ffn_down.*=CUDA1"'))
+    said = str(e.value)
+    assert "several graphics cards (-ts 20,29)" in said and "CUDA_VISIBLE_DEVICES=0" in said
+    assert "GGML_VK_VISIBLE_DEVICES=0" in said and "blk" not in said
+    with pytest.raises(live.LiveError, match="can't use yet: --new-thing 3.*smaller file"):
+        live.settings_from_fit(["-c", "8192", "--new-thing", "3"])
 
 
 def test_answer_ids_cannot_reach_outside_the_live_folder(tmp_path):
@@ -222,6 +243,72 @@ def test_the_engine_stops_when_the_helper_dies(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def test_choosing_one_card_reaches_the_calculator_and_the_engine(tmp_path, monkeypatch):
+    """What the several-cards message tells people to set is passed on to both programs."""
+    want = {"CUDA_VISIBLE_DEVICES": "2", "GGML_VK_VISIBLE_DEVICES": "1"}
+    for k, v in want.items():
+        monkeypatch.setenv(k, v)
+    saw = tmp_path / "saw.txt"
+    fake = tmp_path / "fake.py"
+    fake.write_text("import json, os, sys\n"
+                    "with open(%r, 'a') as fh: fh.write(json.dumps([sys.argv[1], {k: os.environ.get(k) for k in %r}]) + '\\n')\n"
+                    "print('-c 8192 -ngl 5' if sys.argv[1] == 'fit' else '')\n" % (str(saw), list(want)), encoding="utf-8")
+    (tmp_path / fit.EXE).write_text("")
+    run, popen = subprocess.run, subprocess.Popen
+    monkeypatch.setattr(fit.subprocess, "run", lambda c, **k: run([sys.executable, str(fake), "fit"], **k))
+    monkeypatch.setattr(live.probe_mod, "find_probe", lambda home=None: "icecore-probe")
+    s = live.Session(str(tmp_path / "home"))
+
+    def start(c, **k):
+        return popen([sys.executable, str(fake), "engine" if c[0] == "icecore-probe" else c[2]], **k)
+    monkeypatch.setattr(live.subprocess, "Popen", start)
+    with pytest.raises(live.LiveError):            # the fake engine says nothing and stops
+        s.on(str(tmp_path / "m.gguf"), str(tmp_path))
+    assert [json.loads(x) for x in saw.read_text().splitlines()] == [["fit", want], ["engine", want]]
+
+
+def on_with_plan(tmp_path, monkeypatch, model, lib, line):
+    """Switch Live on with this line as the fit calculator's answer -> (the session, its state)."""
+    monkeypatch.setattr(fit, "fit", lambda *a, **k: {"ok": True, "argv": fit.split_args(line), "notes": []})
+    s = live.Session(str(tmp_path / "home"))
+    return s, s.on(model, lib)
+
+
+@pytest.mark.parametrize("card", [False, True], ids=["cpu", "stand-in card"])
+def test_live_follows_an_ot_plan(tmp_path, monkeypatch, card):
+    """Live takes the calculator's -ot plan; the tables are where it says; Live on and off write the same words."""
+    pytest.importorskip("gguf")
+    need_engine(CPU, ROOT + os.sep + "pyproject.toml")
+    model = standin.make_moe(str(tmp_path / "tiny.gguf"))
+    rig = standin.Card(CPU)
+    if card and not rig.available():
+        pytest.skip("no test build of the probe (probe/README.md, A stand-in card)")
+    s = None
+    with rig if card else contextlib.nullcontext():      # the stand-in card stops, also when the test fails
+        for k, v in (rig.env if card else standin.NO_REAL_CARD).items():
+            monkeypatch.setenv(k, v)
+        try:
+            s, st = on_with_plan(tmp_path, monkeypatch, model, CPU, '-c 2048 -ngl 5 -ot "%s"' % PLAN)
+            assert st["phase"] == "ready" and st["engine"]["settings"]["override_tensor"] == PLAN
+            on = st["engine"]["weights_on"]
+            assert on["plan"]["not_as_planned"] == []
+            ram = {p["name"] for p in on["places"] if p["system_memory"]}
+            cards = {p["name"] for p in on["places"]} - ram
+            assert ram and bool(cards) == card
+            assert sum(len(v) for k, v in on["plan"]["tensors"].items() if k in ram) == 3 + 3 + 3   # layers 1 (its router too), 2, 3
+            assert not cards & set(on["plan"]["tensors"])
+            assert st["speeds"]["same_answer"] is True
+            body = {"prompt": "one two ice core", "max": 48}
+            watched = [ev for _, ev in s.follow(s.ask(body)["answer"])]
+            writes = [e for e in watched if e.get("phase") == "write"]
+            assert writes and all(len(e["experts"]) == 4 and all(len(x) == 2 for x in e["experts"]) for e in writes)
+            plain = s._run_sync(dict(body, top=5, watch=False))
+            assert plain["watched"] is False and plain["text"] == watched[-1]["text"]
+        finally:
+            if s:
+                s.off()
 
 
 # ---- the MoE model on the graphics card ----
