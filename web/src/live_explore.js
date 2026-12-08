@@ -61,7 +61,7 @@ function lxBar() {
   if (dock.hidden === !!show) { dock.hidden = !show; fitSoon(); }
   if (!show) return;
   $("#dk-state").innerHTML = loading ? `<span class="pulse">Loading ${mname()} and measuring its speed on this PC…</span>`
-    : LX.err ? `<span class="err">${esc(LX.err)}</span>` : replay ? lxReplayState() : lxSpeeds();
+    : LX.err ? `<span class="err" style="white-space:normal">${esc(LX.err)}</span>` : replay ? lxReplayState() : lxSpeeds();
   // a replay with Live off has nothing to ask: the box gives way to a close button
   $(".dk-think").hidden = $("#dk-in").hidden = $("#dk-send").hidden = replay;
   $("#dk-close").hidden = !replay;
