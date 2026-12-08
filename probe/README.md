@@ -112,6 +112,9 @@ parsed). `--chat` renders it first with `llama_chat_apply_template` (llama.cpp's
 - `observation_check`: the prompt is run a second time with the callback observing nothing and every logit of the
   last token is compared bit for bit with the traced run (`logits_identical`, `max_abs_logit_diff`). `next.top`
   comes from that unobserved run. `--no-check` skips it.
+  With Vulkan and a model that is partly in normal memory, the two runs can differ in the last digit (seen: up to 0.000006 on
+  scores around 27): llama.cpp's Vulkan backend joins some steps into one, and observing cuts those joins. With
+  `GGML_VK_DISABLE_FUSION=1` they were the same.
 
 What the numbers are:
 - Router picks: the experts chosen for each token, in the router's order, and the weights from the last of

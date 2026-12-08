@@ -312,6 +312,7 @@ def read_nvml():
             if mem is not None:
                 d["used_mib"] = measured(round(mem.used / 1048576), f"{how}{fn} used", "MiB")
                 d["total_mib"] = measured(round(mem.total / 1048576), f"{how}{fn} total", "MiB")
+                d["free_mib"] = mem.free // 1048576          # for fit.py: what no program holds
             else:
                 d["used_mib"] = not_available("NVML gave no memory reading")
             util = _NvUtil()

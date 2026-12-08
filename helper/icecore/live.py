@@ -89,7 +89,7 @@ def plan(home, lib, model_path, ctx):
     """Where this model goes on this machine right now: the one way to decide it, for Live and for Follow one word.
     -> (the probe's arguments, what the fit calculator said). Stops in plain words when there is no plan to follow."""
     from . import fit
-    f = fit.fit(lib, model_path, extra_args=("-c", str(ctx)))
+    f = fit.fit_now(lib, model_path, extra_args=("-c", str(ctx)))
     if not f["ok"]:
         if f.get("why"):
             raise NoPlan(f["why"], card=False)

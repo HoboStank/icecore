@@ -15,7 +15,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 sys.path.insert(0, os.path.join(ROOT, "helper"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import standin  # noqa: E402
-from icecore import api, finder, fit, live, probe  # noqa: E402
+from icecore import api, finder, fit, live, machine, probe  # noqa: E402
 from icecore.server import serve  # noqa: E402
 
 LIB = os.environ.get("ICECORE_LLAMA_DIR") or os.path.join(ROOT, "local", "llama", "cpu")
@@ -196,6 +196,50 @@ def test_a_model_bigger_than_the_card_can_be_traced(helper, monkeypatch):
     assert got["settings"]["override_tensor"] == plan
     assert {p["system_memory"]: p["layer_tensors"] for p in got["weights_on"]["places"]} == {True: 24, False: 72}
     assert {k: got[k] for k in WHAT} == {k: same[k] for k in WHAT}          # --n-cpu-moe 8 means the same
+
+
+# ---- other programs on the card ----
+CARD = "CUDA0 (NVIDIA GeForce RTX 5090) (0000:01:00.0) - 30991 MiB free"
+BUS = (0, 1, 0)
+
+
+@pytest.mark.parametrize("empty, whole, bus, env, want", [
+    (30526, 18649, BUS, None, None),            # only the desktop: nothing changes (numbers from a real RTX 5090)
+    (11379, 18649, BUS, None, 1024 + 30991 - 11379 - 512),      # Live holds the 30B: leave its part free too
+    (11379, 900, BUS, None, None),              # a small model fits beside Live: no second question
+    (11379, 18649, BUS, "2000", 2000 + 30991 - 11379 - 512),    # the person's own margin stays, on top
+    (30991, 40000, BUS, None, None),            # the driver and llama.cpp agree (Linux): nothing to add
+    (11379, 18649, (0, 2, 0), None, None),      # another card's reading is never used
+    (11379, 18649, None, None, None),
+    (None, 18649, BUS, None, None),             # no NVIDIA driver
+])
+def test_the_plan_counts_what_other_programs_hold(monkeypatch, empty, whole, bus, env, want):
+    """On Windows llama.cpp doesn't see other programs' card memory. The calculator is told, with its own -fitt."""
+    asked = []
+
+    def calculator(lib, model, extra_args=()):
+        asked.append(extra_args)
+        return {"ok": True, "argv": ["-c", "2048", "-ngl", "-1"], "notes": [], "devices": [CARD] * 3,
+                "breakdown": [{"device": "CUDA0 (RTX 5090)", "free_mib": 30991, "self_mib": whole}, {"device": "Host", "self_mib": 6}]}
+
+    def driver():
+        if empty is None:
+            raise OSError("no NVML")
+        return [{"bus": bus, "free_mib": empty}]
+    monkeypatch.setattr(fit, "fit", calculator)
+    monkeypatch.setattr(machine, "read_nvml", driver)
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising=False)
+    if env:
+        monkeypatch.setenv("LLAMA_ARG_FIT_TARGET", env)
+    live.plan("home", "lib", "model.gguf", 2048)
+    assert asked == [("-c", "2048")] + ([("-c", "2048", "-fitt", str(want))] if want else [])
+
+
+def test_each_card_gets_its_own_margin(monkeypatch):
+    two = [CARD, CARD.replace("CUDA0", "CUDA1").replace(":01:", ":02:")]
+    monkeypatch.setattr(machine, "read_nvml", lambda: [{"bus": (0, 2, 0), "free_mib": 10000}, {"bus": BUS, "free_mib": 30900}])
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising=False)
+    assert fit._margins({"devices": two * 2, "breakdown": []}) == [1024, 1024 + 30991 - 10000 - 512]
 
 
 # ---- what the pages say ----

@@ -2,6 +2,7 @@
 
 `fit(llama_dir, model_path)` runs the calculator from the pinned llama.cpp build and returns the settings it chose
 (the exact command-line arguments it prints), its memory breakdown per device, and its notes.
+`fit_now(...)` is the same for a model that is loaded right after: it also counts what other programs hold on the card.
 """
 import os
 import re
@@ -12,6 +13,10 @@ EXE = "llama-fit-params" + (".exe" if sys.platform == "win32" else "")
 
 _BREAK = re.compile(r"common_memory_breakdown_print: \|\s+-\s+(?P<dev>.+?)\s+\|\s+(?P<rest>.+)\|")
 _NUMS = re.compile(r"-?\d+")
+_DEVICE = re.compile(r"^(?P<name>\S+) .*\((?P<bus>[0-9a-f]+:[0-9a-f]+:[0-9a-f]+\.[0-9a-f]+)\) - (?P<free>\d+) MiB free", re.I)
+
+MARGIN = 1024        # MiB of each card that llama.cpp's calculator leaves free (its own default for -fitt)
+DESKTOP = 512        # the part of that margin that is for what the desktop holds: up to here nothing changes
 
 
 def split_args(line):
@@ -65,3 +70,39 @@ def fit(llama_dir, model_path, extra_args=(), timeout=600):
     return {"ok": p.returncode == 0 and bool(args), "args": args, "argv": split_args(args), "breakdown": _parse_breakdown(err),
             "notes": notes, "devices": devices, "returncode": p.returncode, "command": " ".join([EXE, "-m", "<model>", *extra_args]),
             "tail": err[-6:] if p.returncode else []}
+
+
+def _margins(f):
+    """What the calculator should leave free per card (MiB) so that the model fits beside other programs, or None: its answer is fine.
+
+    On Windows, CUDA and Vulkan tell a program what it may ask for, not what is empty: with 20 GB in use by another program (or by
+    Live) the calculator still sees the whole card. NVIDIA's driver does know. Other cards, or no bus id: None, as before."""
+    from . import machine
+    cards = []
+    for m in map(_DEVICE.match, f.get("devices") or []):      # the same cards again for every plan it tries
+        if not m or any(m["name"] == c["name"] for c in cards):
+            break
+        cards.append(m)
+    if not cards:
+        return None
+    try:
+        free = {n["bus"]: n["free_mib"] for n in machine.read_nvml() if n["bus"] and "free_mib" in n}
+    except OSError:
+        return None
+    asked = [int(x) for x in os.environ.get("LLAMA_ARG_FIT_TARGET", str(MARGIN)).split(",")]
+    asked = asked * len(cards) if len(asked) == 1 else asked + [MARGIN] * (len(cards) - len(asked))
+    hidden = [max(0, int(c["free"]) - free.get(machine.bus_key(c["bus"]), int(c["free"])) - DESKTOP) for c in cards]
+    if not any(hidden):
+        return None
+    want = [a + h for a, h in zip(asked, hidden)]
+    whole = [r for r in f["breakdown"] if "free_mib" in r][:len(cards)]      # its first table: the whole model on the cards
+    if len(whole) == len(cards) and all(r["self_mib"] <= r["free_mib"] - w for r, w in zip(whole, want)):
+        return None          # it fits beside the others anyway
+    return want
+
+
+def fit_now(llama_dir, model_path, extra_args=()):
+    """fit() for a model that is loaded right after this, beside whatever else is on the card now."""
+    f = fit(llama_dir, model_path, extra_args)
+    want = _margins(f) if f["ok"] else None
+    return fit(llama_dir, model_path, (*extra_args, "-fitt", ",".join(map(str, want)))) if want else f
