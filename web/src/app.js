@@ -277,7 +277,7 @@ async function boot() {
       if (m) await openModel(m.id, API.getSure);
       what = "";
       await lxBoot();
-    } catch (e) { console.error(e); if (what) what += ` (${e instanceof TypeError ? "no answer" : e.message})`; }
+    } catch (e) { console.error(e); if (what) what += ` (${e.message})`; }
   }
   if (!STATE.modelId) loadNote(what && !file ? what + ". This is the built-in example, not your own model." : "");
   if (!M) M = buildModel(JSON.parse($("#demo-data").textContent), { demo: true });

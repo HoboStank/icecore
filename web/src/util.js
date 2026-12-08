@@ -98,7 +98,7 @@ const API = {
     for (const wait of [300, 1000]) {
       try { return await API.get(path); } catch (e) { await new Promise(r => setTimeout(r, wait)); }
     }
-    return API.get(path);
+    return API.get(path).catch(e => { throw e instanceof TypeError ? new Error("no answer") : e; });
   },
   async post(path, body) {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
