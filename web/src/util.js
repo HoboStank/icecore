@@ -93,6 +93,13 @@ const API = {
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
   },
+  // while the page loads: one lost answer must not leave it on the built-in example, so ask up to three times
+  async getSure(path) {
+    for (const wait of [300, 1000]) {
+      try { return await API.get(path); } catch (e) { await new Promise(r => setTimeout(r, wait)); }
+    }
+    return API.get(path);
+  },
   async post(path, body) {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
     const j = await r.json();
