@@ -602,23 +602,26 @@ function lxPlateTip(il) {
 function lxEngine() {
   if (lxReplaying()) {
     const e = (LX.replay.meta && LX.replay.meta.engine) || {};
-    return { probe: e.probe, devices: e.devices, n_expert: e.n_expert != null ? e.n_expert : (M.moe ? M.moe.nExpert : 0), kept: true };
+    return { probe: e.probe, devices: e.devices, weights_on: e.weights_on, n_expert: e.n_expert != null ? e.n_expert : (M.moe ? M.moe.nExpert : 0), kept: true };
   }
   const eng = (LX.state && LX.state.engine) || {};
-  return { probe: eng.probe, devices: eng.devices, n_expert: (eng.model || {}).n_expert || 0 };
+  return { probe: eng.probe, devices: eng.devices, weights_on: eng.weights_on, n_expert: (eng.model || {}).n_expert || 0 };
 }
 function lxInfo() {
   const a = LX.ans, eng = lxEngine(), replay = lxReplaying();
   const nExp = eng.n_expert || 0;
   const expLayers = M.layers.filter(L => L.ffn === "experts").map(L => L.il);
-  const where = (eng.devices || []).filter(dv => dv.type !== "cpu").map(dv => dv.description || dv.name)[0];
+  const ran = whereRan(eng.devices, eng.weights_on), card = (eng.devices || []).filter(dv => dv.type !== "cpu").map(dv => dv.description || dv.name)[0];
+  const cardHow = "the card llama.cpp reported" + (eng.kept ? ", kept with this answer" : "");
+  const where = ran ? whereWords(ran, x => nm(esc(x), cardHow), x => ms(x, WHERE_HOW + (eng.kept ? ", kept with this answer" : "")))
+    : card && nm(esc(card), cardHow);      // an answer kept by icecore 1.0.1 has no sizes
   $("#info").classList.remove("lx-tight");
   const build = eng.probe && eng.probe.llama_build;
   const engine = `<div class="lx-sub lx-eng">${eng.kept ? (build ? `ran in icecore-probe on llama.cpp ${nm(esc(build), "llama.cpp's build number, kept with this answer")}` +
-      (eng.devices ? (where ? ", on " + nm(esc(where), "the card llama.cpp reported, kept with this answer") : ", on the CPU") : "") :
+      (eng.devices ? (where ? ", on " + where : ", on the CPU") : "") :
       "kept before icecore wrote down where answers ran") + " · nothing is loaded now"
     : `running in icecore-probe on llama.cpp ${nm(esc(build || ""), "llama.cpp's build number")}` +
-      `${where ? ", on " + nm(esc(where), "the card llama.cpp reported") : ", on the CPU"}`} · ${nm("this run's picks", "")}` +
+      `${where ? ", on " + where : ", on the CPU"}`} · ${nm("this run's picks", "")}` +
     ` <span class="dk-why" data-nonum="label" data-tip="${esc("<b>Did you know?</b><br>How words are fed to the engine changes some picks: read all at once or one at a time, about 1 pick in 5 can differ, because two experts are often almost tied and the card adds numbers up in a different order. Both are real. A replay shows exactly this run's picks.")}">did you know?</span></div>`;
   if (!a || LX.cur < 0) {
     const ask = replay ? `<p>Live is off, so nothing is loaded. Every answer Live wrote on this model is kept with the picks of

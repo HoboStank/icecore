@@ -129,6 +129,15 @@ def devices(home=None, llama_dir=None, timeout=60):
     return run(["devices"], home=home, llama_dir=llama_dir, timeout=timeout)["devices"]
 
 
+def knows_plans(home=None, llama_dir=None):
+    """Can this probe follow a plan that splits a model (-ot)? icecore 1.0.1's can't. It got `devices` at the same time."""
+    try:
+        devices(home=home, llama_dir=llama_dir)
+    except ProbeError as e:
+        return "unknown command" not in str(e)
+    return True
+
+
 def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_special=True, escapes=True):
     """The model's own tokenizer, with llama-tokenize's defaults. Give text (one string) or texts (a list)."""
     extra = (["--no-bos"] if no_bos else []) + ([] if parse_special else ["--no-parse-special"]) + \

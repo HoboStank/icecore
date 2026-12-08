@@ -45,14 +45,22 @@ class LiveError(RuntimeError):
     """Shown on the page in plain words."""
 
 
+class NoPlan(LiveError):
+    """The fit calculator gave no settings. card: it had found a graphics card to plan for."""
+
+    def __init__(self, said, card):
+        super().__init__(said)
+        self.card = card
+
+
 def _stop_on_several_cards(argv):
-    """A plan that spreads the model over several cards: say so, and how to give Live one card."""
+    """A plan that spreads the model over several cards: say so, and how to give icecore one card."""
     for i, a in enumerate(argv):
         if a in _SEVERAL_CARDS:
-            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and Live can't "
-                            "follow such a plan yet. Let icecore use one card: close it, set CUDA_VISIBLE_DEVICES=0 (NVIDIA "
-                            "build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first card, "
-                            "1 the second. What doesn't fit on that card then stays in normal memory."
+            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and icecore "
+                            "can't follow such a plan yet. Let it use one card: close icecore, set CUDA_VISIBLE_DEVICES=0 "
+                            "(NVIDIA build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first "
+                            "card, 1 the second. What doesn't fit on that card then stays in normal memory."
                             % " ".join(argv[i:i + 2]))
 
 
@@ -69,12 +77,32 @@ def settings_from_fit(argv):
             unknown.append(a)
             i += 1
     if unknown:
-        raise LiveError("llama.cpp's fit calculator chose settings Live can't use yet: " + " ".join(unknown) + ". Use the "
+        raise LiveError("llama.cpp's fit calculator chose settings icecore can't use yet: " + " ".join(unknown) + ". Use the "
                         "llama.cpp that icecore installs (not another one through ICECORE_LLAMA_DIR), or try a smaller "
                         "file of this model.")
     if out.get("-ngl") in ("-1", "all", "auto"):
         out["-ngl"] = "999"   # every layer on the card
     return out
+
+
+def plan(home, lib, model_path, ctx):
+    """Where this model goes on this machine right now: the one way to decide it, for Live and for Follow one word.
+    -> (the probe's arguments, what the fit calculator said). Stops in plain words when there is no plan to follow."""
+    from . import fit
+    f = fit.fit(lib, model_path, extra_args=("-c", str(ctx)))
+    if not f["ok"]:
+        if f.get("why"):
+            raise NoPlan(f["why"], card=False)
+        said = " ".join(f.get("notes", [])[-2:])
+        raise NoPlan("llama.cpp's fit calculator found no settings that fit on this PC right now%s. Close other programs "
+                     "that use the graphics card, or try a smaller file of this model." % (" (%s)" % said if said else ""),
+                     card=bool(f.get("devices")))
+    args = settings_from_fit(f["argv"])
+    if "-ot" in args and not probe_mod.knows_plans(home, lib):
+        raise LiveError("this model is bigger than the free memory of the graphics card, and this icecore-probe is older than "
+                        "this icecore: it can't split a model yet. Close icecore and start it again with its start file, "
+                        "which fetches the right icecore-probe.")
+    return args, {"argv": f["argv"], "notes": f.get("notes", [])[-3:]}
 
 
 def _now():
@@ -135,13 +163,7 @@ class Session:
                 raise LiveError(str(e)) from None
             fit_used = None
             if args is None:
-                from . import fit
-                f = fit.fit(lib, model_path, extra_args=("-c", str(CTX)))
-                if not f["ok"]:
-                    raise LiveError("llama.cpp's fit calculator found no settings that fit: " +
-                                    " ".join(f.get("notes", [])[-2:]))
-                args = settings_from_fit(f["argv"])
-                fit_used = {"argv": f["argv"], "notes": f.get("notes", [])[-3:]}
+                args, fit_used = plan(self.home, lib, model_path, CTX)
             args = dict(args)
             args.setdefault("-c", str(CTX))
             cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib]
@@ -258,7 +280,8 @@ class Session:
             # where it ran and both speeds, so a replay with Live off can still say so (kept in the answer's own file)
             r = self.ready or {}
             meta["engine"] = {"probe": r.get("probe"), "devices": r.get("devices"),
-                              "n_expert": (r.get("model") or {}).get("n_expert")}
+                              "n_expert": (r.get("model") or {}).get("n_expert"),
+                              "weights_on": {"places": (r.get("weights_on") or {}).get("places")}}
             meta["speeds"] = self.speeds
             os.makedirs(self.dir, exist_ok=True)
             run.file = os.path.join(self.dir, aid + ".jsonl")

@@ -101,12 +101,40 @@ def like_the_calculator(layers, partial=None):
 NO_REAL_CARD = {"CUDA_VISIBLE_DEVICES": "-1"}
 
 
-class Card:
-    """with Card(llama_dir) as card: the stand-in card runs; card.env is what the probe and llama.cpp's tools need."""
+def limit_memory(proc, mib):
+    """Windows: this program can't get more memory than this, as a card can't. -> the job, to keep while it runs."""
+    import ctypes
+    from ctypes import wintypes as w
 
-    def __init__(self, llama_dir):
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("LimitFlags", w.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t),
+                    ("e", w.DWORD), ("f", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = w.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+    k.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+    job, info = k.CreateJobObjectW(None, None), Extended()
+    info.basic.LimitFlags = 0x100                    # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.ProcessMemoryLimit = mib * 1048576
+    if not (job and k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) and
+            k.AssignProcessToJobObject(job, int(proc._handle))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return job
+
+
+class Card:
+    """with Card(llama_dir) as card: the stand-in card runs; card.env is what the probe and llama.cpp's tools need.
+    mib: a hard limit on its memory (Windows). llama.cpp's calculator doesn't see it: tell it with LLAMA_ARG_FIT_TARGET."""
+
+    def __init__(self, llama_dir, mib=None):
         self.exe = os.path.join(llama_dir, "ggml-rpc-server" + EXE)
         self.dir = llama_dir
+        self.mib = mib
 
     def available(self):
         return os.path.isfile(self.exe) and os.path.isfile(PROBE)
@@ -120,6 +148,8 @@ class Card:
             env["LD_LIBRARY_PATH"] = self.dir
         self.proc = subprocess.Popen([self.exe, "-d", "CPU", "-H", "127.0.0.1", "-p", str(self.port)], cwd=self.dir, env=env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if self.mib:
+            self.job = limit_memory(self.proc, self.mib)
         self.name = "RPC0"
         self.env = {**NO_REAL_CARD, "ICECORE_PROBE": PROBE, "ICECORE_TEST_RPC_PORT": str(self.port),
                     "LLAMA_ARG_RPC": "127.0.0.1:%d" % self.port}

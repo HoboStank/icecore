@@ -74,11 +74,13 @@ tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `p
 - `weights_on` in the answer (`trace`) and in the `ready` event (`live`) says where the tables really are, read from the
   loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass):
 
-      {"places": [{"name": "CUDA0", "system_memory": false, "tensors", "bytes"}, {"name": "CPU_Mapped", ...}],
+      {"places": [{"name": "CUDA0", "system_memory": false, "tensors", "layer_tensors", "bytes"},
+                  {"name": "CPU_Mapped", ...}],
        "plan": null | {"tensors": {"CPU_Mapped": ["blk.0.ffn_down_exps.weight", ...]}, "not_as_planned": []}}
 
   A plan's `CPU` means normal memory; llama.cpp picks the kind (`CPU_Mapped`, `CPU_REPACK`). `not_as_planned` lists
-  tables the plan names that ended up somewhere else.
+  tables the plan names that ended up somewhere else. `layer_tensors` counts the tables that belong to a layer: 0 in
+  normal memory means every layer is on the card (llama.cpp always keeps the word table in normal memory).
 
 ### `devices`
 Every device llama.cpp finds: `{"name", "description", "type", "memory_free_bytes", "memory_total_bytes", "bus_id"}`.

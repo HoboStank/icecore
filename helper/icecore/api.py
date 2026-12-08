@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import diff, fit, live, netlog, runner
+from . import diff, fit, live, netlog, probe, runner
 from .gguf import read_gguf, value_to_json
 
 BIG = 64
@@ -57,6 +57,9 @@ class Jobs:
             try:
                 job["result"] = fn(lambda done, total=None: job.__setitem__("progress", [done, total]))
                 job["state"] = "done"
+            except (live.LiveError, probe.ProbeError) as e:      # written for the page: no code name in front
+                job["error"] = str(e)
+                job["state"] = "failed"
             except Exception as e:  # shown on the page in plain words
                 job["error"] = f"{type(e).__name__}: {e}"
                 job["state"] = "failed"
@@ -65,6 +68,27 @@ class Jobs:
 
     def get(self, jid):
         return self.jobs.get(jid)
+
+
+TRACE_CTX = 2048       # a trace's room for words (probe.trace's own default)
+TRACE_CHAT = 512       # room for what a chat template adds
+
+
+def trace_settings(home, model_path, prompt, live_on=False):
+    """Where a trace puts the model: the same plan as Live's (live.plan), for the trace's own context."""
+    # a word piece is at least one byte, so this is never too small (the probe counts the pieces only after loading)
+    ctx = max(TRACE_CTX, len(prompt.encode("utf-8")) + TRACE_CHAT)
+    lib = probe.find_llama_dir(home, probe.find_probe(home))
+    if not lib:
+        return {}          # probe.trace says what is missing
+    try:
+        args, _ = live.plan(home, lib, model_path, ctx)
+    except live.NoPlan as e:
+        if not e.card:     # no calculator, or no card: nothing to plan
+            return {}
+        raise live.LiveError("%s%s" % (e, " Live is on and uses the card too: switch it off and try again." if live_on else "")) from None
+    return {"ctx": int(args.get("-c", ctx)), "ngl": args.get("-ngl", 99), "n_cpu_moe": int(args.get("--n-cpu-moe", 0)),
+            "override_tensor": args.get("-ot", ""), "flash_attn": args.get("-fa", "auto")}
 
 
 def register(app):
@@ -233,11 +257,14 @@ def register(app):
     # ---- traces (icecore-probe) ----
     def trace(q, b):
         p = path_of(b)
-        from . import probe
+        prompt = b.get("prompt", "")
 
         def go(prog):
             os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
-            return probe.trace(p, b.get("prompt", ""), home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")))
+            # one at a time with Live's loading: else both count the same free card memory
+            with live_engine.on_lock:
+                where = trace_settings(home, p, prompt, live_on=live_engine.state()["on"])
+                return probe.trace(p, prompt, home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")), **where)
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
 

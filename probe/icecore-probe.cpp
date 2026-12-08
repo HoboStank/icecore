@@ -924,7 +924,7 @@ static bool in_system_memory(ggml_backend_buffer_type_t b) {
 // CPU_REPACK). "null" when nothing was observed.
 static std::string weights_json(const trace_state & s, const plan_t & plan) {
     if (s.weights.empty()) return "null";
-    struct total_t { size_t n = 0, bytes = 0; bool ram = false; };
+    struct total_t { size_t n = 0, in_layers = 0, bytes = 0; bool ram = false; };
     std::map<std::string, total_t> places;
     std::map<std::string, std::string> named;
     std::string wrong;
@@ -932,6 +932,7 @@ static std::string weights_json(const trace_state & s, const plan_t & plan) {
         ggml_backend_buffer_type_t is = ggml_backend_buffer_get_type(w.second->buffer);
         auto & p = places[where(w.second)];
         p.n++;
+        p.in_layers += w.first.rfind("blk.", 0) == 0;
         p.bytes += ggml_nbytes(w.second);
         p.ram = in_system_memory(is);
         for (size_t i = 0; i < plan.re.size(); ++i) {
@@ -947,7 +948,8 @@ static std::string weights_json(const trace_state & s, const plan_t & plan) {
     std::string o = "{\"places\": [", sep;
     for (const auto & p : places) {
         o += sep + "{\"name\": " + json_str(p.first) + ", \"system_memory\": " + (p.second.ram ? "true" : "false") +
-             ", \"tensors\": " + std::to_string(p.second.n) + ", \"bytes\": " + std::to_string(p.second.bytes) + "}";
+             ", \"tensors\": " + std::to_string(p.second.n) + ", \"layer_tensors\": " +
+             std::to_string(p.second.in_layers) + ", \"bytes\": " + std::to_string(p.second.bytes) + "}";
         sep = ", ";
     }
     o += "], \"plan\": ";
