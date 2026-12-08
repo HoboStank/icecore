@@ -39,11 +39,11 @@ set "PIN_CPU_NAME=llama-b13019-bin-win-cpu-x64.zip"
 set "PIN_CPU_URL=https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-win-cpu-x64.zip"
 set "PIN_CPU_SHA=f28f04c9b7f127ac0ab0c2cb2cc0fc602fc8bd395a3876192c81bacc98fbc6f4"
 set "PIN_APP_NAME=icecore-app.tar.gz"
-set "PIN_APP_URL=https://github.com/HoboStank/icecore/releases/download/v1.0.1/icecore-app.tar.gz"
-set "PIN_APP_SHA=8728f1f994d6e22fe389b0a655f70fc672345e447c3ce92ee656a2dab76070e6"
+set "PIN_APP_URL="
+set "PIN_APP_SHA="
 set "PIN_PROBE_NAME=icecore-probe-windows-x64.zip"
-set "PIN_PROBE_URL=https://github.com/HoboStank/icecore/releases/download/v1.0.1/icecore-probe-windows-x64.zip"
-set "PIN_PROBE_SHA=a49a604f5826514bae9d220cfaaabace8ffadbdc1db0b2a6c68758ca651d69c9"
+set "PIN_PROBE_URL="
+set "PIN_PROBE_SHA="
 rem --- end pins ---
 
 if /i "%~1"=="--check-file" goto :mode_check_file

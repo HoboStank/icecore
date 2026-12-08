@@ -17,11 +17,13 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   dequant.py    decode real rows / blocks of a tensor (byte-exact against the gguf package)
   classify.py   model / vision helper / MTP draft / imatrix / LoRA adapter, from the header
   finder.py     finds GGUF files: Ollama store, LM Studio, Hugging Face cache, Downloads, user-added paths
-  machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp
-  fit.py        what fits, from llama.cpp's own `llama-fit-params`
+  machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp;
+                cards with the same name are matched to NVML by PCI bus id (`icecore-probe devices`)
+  fit.py        what fits, from llama.cpp's own `llama-fit-params`; `fit_now` also counts the card memory other
+                programs hold (NVML, by bus id)
   runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
-  probe.py      runs icecore-probe (trace, weights, diff, tokenize)
+  probe.py      runs icecore-probe (trace, weights, diff, tokenize, devices)
   cardcheck.py  what the pages say when llama.cpp's build can't run on this card
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
@@ -87,14 +89,18 @@ GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the pro
 GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file
 GET  /api/live/answers               finished answers, newest first (data/live/index.jsonl)
 ```
+- Where the model goes: `live.plan` is the one way to decide it, for Live and for `POST /api/trace`. It asks `fit.fit_now`
+  and passes the calculator's `-c`, `-ngl`, `--n-cpu-moe`, `-fa` and `-ot` on to the probe. A plan over several cards
+  (`-ts`) stops with a message that says how to use one card. The probe's `weights_on` then says where the tables really
+  are; both pages show it (`whereRan` in follow.js).
 - Speeds: when Live is switched on, after a 32-token warm-up, the same 64-token answer is written 4 times, greedy,
   alternating: twice with the request's `"watch": false` (the callback asks for nothing: Live off) and twice
   watching the routers (Live on). Each speed is the mean of its two runs (both kept in `runs`), from the probe's
   decode timings, `kind: measured`; `same_answer` says whether all four runs wrote the same words.
 - Answers are kept in `<home>/data/live/<id>.jsonl`: a header line (meta, request), then the probe's lines exactly
   as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`). The meta also keeps where it ran
-  (`engine`: the probe's build, its devices, `n_expert`) and both speeds (`speeds`), so a replay with Live off can
-  say so; `index.jsonl` (the list) leaves those two out.
+  (`engine`: the probe's build, its devices, `n_expert`, `weights_on`) and both speeds (`speeds`), so a replay with
+  Live off can say so; `index.jsonl` (the list) leaves those two out.
 - If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).
 
 ### Live on Explore (web/src/live_explore.js)
@@ -130,7 +136,7 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
   next-word chances it needs: the question's last word): `lxNone` says so. A follow-up question reads only what the
   engine doesn't already hold (`reused_tokens`), so the read part stays short.
 - Replay with Live off: the top bar's `#live-replays` (only on Explore pages, Live off, and the open model has kept
-  answers; just its ↻ up to 1560 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
+  answers; just its ↻ up to 1620 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
   runs this model, or `lxReplaying()`: a replay of the open model) gates the lights and the panel; `lxOn()` still
   gates asking. During a replay the dock's question box gives way to `#dk-close`, its line shows that run's own speeds
   (`lxReplayState`), and the panel says where it ran from the kept meta (`lxEngine`). Nothing calls the engine:
