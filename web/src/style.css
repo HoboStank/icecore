@@ -18,7 +18,7 @@ body { display: flex; flex-direction: column; overflow: hidden;
     linear-gradient(rgba(130,200,232,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(130,200,232,.035) 1px, transparent 1px);
   background-size: auto, 28px 28px, 28px 28px; }
 a { color: var(--s0); }
-#topbar { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: rgba(12,25,36,.92);
+#topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 18px; background: rgba(12,25,36,.92);
   border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
 .brand .logo { color: var(--ink); font-family: var(--display); font-size: 18px; font-weight: 600; letter-spacing: 0; }
@@ -281,7 +281,8 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
 .lx-key.now { background: #fff; } .lx-key.before { background: var(--exp); }
 #info .kv { font-size: 12.5px; }
 /* the top bar on one line at every width above 980 (tools/check_screens.py tries them all): first a shorter colour key and
-   model picker (same tooltips), then smaller spaces, then no colour key. The picker gives way for the last few pixels. */
+   model picker (same tooltips), then smaller spaces, then no colour key. The picker gives way for the last few pixels.
+   With a wider font than Windows' own it may take a second line (flex-wrap), so nothing is ever cut off. */
 @media (max-width: 1620px) {
   #topbar { gap: 14px; }
   #legend-real .lg-long { display: none; }
@@ -294,10 +295,11 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
   #modes a { padding: 6px 7px; }
   #legend-real { padding: 3px 6px; }
   #help-link { padding: 5px 7px; }
-  #model-switch { flex: 0 1 auto; min-width: 100px; }
+  #model-switch { max-width: min(170px, 100vw - 1110px); }
 }
 @media (min-width: 981px) and (max-width: 1230px) {
   #modes a { padding: 6px 5px; }
+  #model-switch { max-width: min(170px, 100vw - 866px); }
   #legend-real { display: none; }
   #help-link { margin-left: auto; }
 }

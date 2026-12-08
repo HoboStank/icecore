@@ -10,7 +10,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSS, PAGE = os.path.join(ROOT, "web", "src", "style.css"), os.path.join(ROOT, "web", "dist", "index.html")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from check_screens import audit, find_browser  # noqa: E402
+from check_screens import audit, bar_faults, find_browser  # noqa: E402
 
 
 def test_every_rule_has_a_clean_selector():
@@ -37,9 +37,10 @@ def test_every_rule_has_a_clean_selector():
 
 @pytest.mark.skipif(not os.path.isfile(PAGE) or not find_browser(), reason="needs the built page and Chrome or Edge")
 def test_the_top_bar_fits_at_every_width():
-    """981 to 1920, one by one, in the built page (auditBar in web/src/audit.js): "Start here" is never cut off."""
+    """981 to 1920, one by one, in the built page (auditBar in web/src/audit.js): "Start here" is never cut off,
+    and with Windows' own font the bar stays on one line."""
     with open(CSS, encoding="utf-8") as fh, open(PAGE, encoding="utf-8") as page:
         assert fh.read().split("*/")[-1] in page.read(), "web/dist/index.html is older than web/src: run python tools/build.py"
     res = audit(find_browser(), "file:///" + PAGE.replace("\\", "/").lstrip("/") + "?bar=1&x=1#/model", (1366, 768))
     assert res, "the check did not finish"
-    assert not res["bar"], f"{len(res['bar'])} times too wide, for example {res['bar'][0]}"
+    assert bar_faults(res) == []

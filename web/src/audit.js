@@ -21,8 +21,8 @@ function auditView(name) {
   return bad;
 }
 // the top bar at every width from 981 to 1920: a copy of it in a frame that gets one pixel wider at a time, with and
-// without the replays button, with a short and a very long model name. Lists the widths where an item is cut off, pushed
-// past the bar's edge or onto another item, or where the bar is more than one line.
+// without the replays button, with a short and a very long model name. Lists the widths where an item is pushed past the
+// bar's edge or onto another item (cut), and where the bar takes more than one line (it may, with a wide font).
 async function auditBar() {
   const fr = document.createElement("iframe");
   fr.style.cssText = "position:fixed;left:0;top:0;height:200px;border:0;visibility:hidden";
@@ -42,9 +42,9 @@ async function auditBar() {
       fr.style.width = w + "px";
       const b = bar.getBoundingClientRect(), pad = parseFloat(fr.contentWindow.getComputedStyle(bar).paddingRight);
       const k = [...bar.children].map(e => e.getBoundingClientRect()).filter(r => r.width);
-      const past = k[k.length - 1].right - (b.right - pad);
-      if (past > 0.5 || b.height > line + 1 || k.some((r, i) => i && r.left < k[i - 1].right - 0.5))
-        bad.push({ width: w, past: Math.round(past), replays, name });
+      const past = Math.max(...k.map(r => r.right)) - (b.right - pad);
+      const cut = past > 0.5 || k.some((r, i) => i && r.top < k[i - 1].bottom && r.left < k[i - 1].right - 0.5);
+      if (cut || b.height > line + 1) bad.push({ width: w, cut, past: Math.round(past), replays, name });
     }
   }
   fr.remove();
