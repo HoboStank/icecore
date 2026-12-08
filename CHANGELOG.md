@@ -7,6 +7,10 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Added
+
+- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi. The app itself has not changed.
+
 ## [1.0.1] - 2026-12-08
 
 ### Fixed
