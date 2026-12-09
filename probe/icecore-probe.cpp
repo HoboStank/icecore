@@ -56,7 +56,7 @@
 #ifndef ICECORE_LLAMA_BUILD
 #define ICECORE_LLAMA_BUILD "unknown"
 #endif
-#define ICECORE_PROBE_VERSION "1.1.0rc1"
+#define ICECORE_PROBE_VERSION "1.1.0"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"

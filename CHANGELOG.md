@@ -7,11 +7,7 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-### Added
-
-- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi. The app itself has not changed.
-
-## [1.1.0] - not released yet (test version: 1.1.0rc1)
+## [1.1.0] - not released yet
 
 Bigger models on smaller cards.
 
@@ -24,6 +20,7 @@ Bigger models on smaller cards.
   for the whole model on the card.
 - Both pages say how much of the model is on the card and how much is in normal memory.
 - `icecore-probe devices`: every device llama.cpp finds, with its PCI bus id. `trace` and `live` take llama.cpp's `-ot`.
+- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi.
 
 ### Changed
 
