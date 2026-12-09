@@ -920,17 +920,19 @@ static bool in_system_memory(ggml_backend_buffer_type_t b) {
 }
 
 // Where the model's tables are, read from the loaded tensors the graph uses (not from the plan): the total per place,
-// and, with a plan, every table it names. A plan's "CPU" means system memory: llama.cpp picks the kind (CPU_Mapped,
+// every table's name per place, and, with a plan, every table it names. A plan's "CPU" means system memory: llama.cpp picks the kind (CPU_Mapped,
 // CPU_REPACK). "null" when nothing was observed.
 static std::string weights_json(const trace_state & s, const plan_t & plan) {
     if (s.weights.empty()) return "null";
     struct total_t { size_t n = 0, in_layers = 0, bytes = 0; bool ram = false; };
     std::map<std::string, total_t> places;
-    std::map<std::string, std::string> named;
+    std::map<std::string, std::string> named, every;
     std::string wrong;
     for (const auto & w : s.weights) {
         ggml_backend_buffer_type_t is = ggml_backend_buffer_get_type(w.second->buffer);
         auto & p = places[where(w.second)];
+        std::string & all = every[where(w.second)];
+        all += (all.empty() ? "" : ", ") + json_str(w.first);
         p.n++;
         p.in_layers += w.first.rfind("blk.", 0) == 0;
         p.bytes += ggml_nbytes(w.second);
@@ -952,7 +954,11 @@ static std::string weights_json(const trace_state & s, const plan_t & plan) {
              std::to_string(p.second.in_layers) + ", \"bytes\": " + std::to_string(p.second.bytes) + "}";
         sep = ", ";
     }
-    o += "], \"plan\": ";
+    // every table the graph uses, by place (floor 2 draws each one where it really is)
+    o += "], \"tables\": {";
+    sep.clear();
+    for (const auto & e : every) { o += sep + json_str(e.first) + ": [" + e.second + "]"; sep = ", "; }
+    o += "}, \"plan\": ";
     if (plan.re.empty()) return o + "null}";
     o += "{\"tensors\": {";
     sep.clear();
