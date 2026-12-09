@@ -135,6 +135,14 @@ or ask a question. Each has its own form under **Issues** > **New issue**. To wr
 **Talk about it:** questions, ideas and your setups are welcome in the icecore Facebook group,
 [icecore: local AI lab](https://www.facebook.com/groups/icecorelab). Bugs and test reports go in **Issues**, so they don't get lost in a feed.
 
+## Support icecore
+
+icecore is free. If it's useful to you, you can support the work on it with a one-time tip or a small monthly amount. It's
+a thank-you, not a purchase. Testing icecore on your card helps just as much as money.
+
+<a href="https://github.com/sponsors/HoboStank"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/support/github-sponsors-dark.svg"><img alt="Sponsor on GitHub" src="assets/support/github-sponsors-light.svg"></picture></a>
+<a href="https://ko-fi.com/icecore"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/support/ko-fi-dark.svg"><img alt="Tip on Ko-fi" src="assets/support/ko-fi-light.svg"></picture></a>
+
 ## For developers
 
 - `helper/`: the local helper (Python, standard library only), serving the pages and a JSON API on 127.0.0.1.
