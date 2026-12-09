@@ -60,6 +60,24 @@ When llama.cpp itself gives up (ggml's `GGML_ABORT`, for example on a CUDA error
 `memory`; `other`), `"why"` (a few plain words) and `"engine_error"` (llama.cpp's own words). In `live` it is the last
 event: `{"event": "error", "fatal": true, ...}`.
 
+### `eval -m MODEL --file JOB.json [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [-fa auto]`
+Floor 11, the inspector. JOB is `{"text": str, "questions": [{"id", "ask", "answer"}], "max": 48, "think": false, "top": 3}`.
+It does two things:
+- **Perplexity**: the text is read once, and each word's chance comes from the full softmax at temperature 1.
+  Surprise is `-ln(chance)`, and perplexity is `exp(mean surprise)`. The first token is not scored.
+- **Questions**: each one goes through the model's own chat template (thinking off, as in Live) and is answered
+  greedily. Its known answer is also scored word by word (teacher forcing).
+
+Grading is done by the helper (`POST /api/eval`), and the page says how.
+
+    {"ok", "command": "eval", "probe", "model": {"path", "arch", "desc", "n_vocab", "n_params", "size_bytes"},
+     "settings": {..., "max", "think", "top", "sampler"}, "load_ms",
+     "perplexity": null | {"tokens_in_text", "cut_to_context", "scored", "nll_sum", "nll_mean", "ppl", "bos", "read_ms",
+                           "how", "tokens": [{"i", "id", "piece", ("p", "nll", "rank", "entropy", "top")}]},
+     "questions": [{"id", "ask", "prompt_how", "prompt_tokens", "answer", "reason", "write_ms",
+                    "steps": [{"i", "id", "piece", "p", "margin", "entropy", "eog", "top"}],
+                    "known": null | {"text", "nll_sum", "p_all", "split_how", "tokens": [...]}}]}
+
 ### `tokenize -m MODEL (-p TEXT | --file FILE)`
 The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when the model's `add_bos` flag asks for
 it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,

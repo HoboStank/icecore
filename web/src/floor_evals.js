@@ -110,7 +110,7 @@ function evDraw() {
         return `<td><span class="ev-pass ${x.passed ? "ok" : "no"}" data-tip="${esc(x.grade_how)}">${x.passed ? "pass" : "fail"}</span> ${evWord((x.answer || "").trim().slice(0, 80) || "∅")}
           ${k ? `<div class="dim ev-small">the known answer's chance: ${ms((k.p_all * 100).toFixed(k.p_all > 0.01 ? 1 : 4) + "%", "the chances of its words multiplied, read as if the model had written it (" + esc(k.split_how) + "), " + evHow)}</div>` : ""}</td>`; }).join("")}</tr>`).join("")}
       </table>
-      <p class="dim ev-small">Grading: ${esc(EV_SRC.grade)}. Found in the code: <code>${esc(EV_SRC.cmd)}</code>; <code>${esc(EV_SRC.route)}</code>.</p></div>`;
+      <p class="dim ev-small">Grading: <code>${esc(EV_SRC.grade)}</code>. Found in the code: <code>${esc(EV_SRC.cmd)}</code>; <code>${esc(EV_SRC.route)}</code>.</p></div>`;
   // hovering a word lights the same word in the other row
   $$(".ev-t[data-k]", el).forEach(t => { t.onmouseenter = () => $$(`.ev-t[data-k="${t.dataset.k}"]`, el).forEach(x => x.classList.add("hl")); t.onmouseleave = () => $$(".ev-t.hl", el).forEach(x => x.classList.remove("hl")); });
 }

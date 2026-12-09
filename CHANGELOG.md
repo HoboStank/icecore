@@ -9,6 +9,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 11, the inspector** (evals), its own room in the building. How surprised the model is by a fixed paragraph,
+  word by word (perplexity, with each word's chance and what it expected instead), and a short question set with
+  known answers, answered greedily and graded. Run the same list on two files side by side, such as a quant against
+  its bigger sibling. New: icecore-probe `eval`, and `POST /api/eval` in the helper.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands

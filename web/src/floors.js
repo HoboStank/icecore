@@ -121,7 +121,7 @@ const FLOORS = [
     links: [["Quiz (it tests you, not the model)", "#/quiz"]],
     code: [["Watching never changes the answer: every logit compared", "probe/icecore-probe.cpp#L1040-L1050"],
       ["The Quiz tests you, not the model", "web/src/quiz.js#L1-L3"]],
-    next: ["Perplexity on a fixed text", "A small question set with known answers", `The same set on two files: a quant against its ${nm("F16")}`] },
+    next: ["Your own question sets, saved with your project", "Longer texts, scored in windows the size of the context"] },
 ];
 // the order the roadmap suggests building in (ROADMAP.md, "What to build next")
 const BUILD_ORDER = [7, 6, 5, 2, 3, 4, 11];
