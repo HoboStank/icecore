@@ -74,23 +74,23 @@
   },
   "icecore": {
     "about": "The helper and the built pages, one archive for both systems. url and sha256 are filled at release time; until then the scripts say 'not released yet' and need ICECORE_SOURCE (a local checkout).",
-    "version": null,
+    "version": "1.2.0rc1",
     "name": "icecore-app.tar.gz",
-    "url": null,
-    "sha256": null
+    "url": "https://github.com/HoboStank/icecore/releases/download/v1.2.0-rc1/icecore-app.tar.gz",
+    "sha256": "8e2da32f61513f99d8d8cc4388507f06647a5482e9994f1fa46c12aca27e6c23"
   },
   "icecore-probe": {
     "about": "Filled at release time. Until then the scripts skip it and the pages that need it say so.",
-    "version": null,
+    "version": "1.2.0rc1",
     "windows": {
       "name": "icecore-probe-windows-x64.zip",
-      "url": null,
-      "sha256": null
+      "url": "https://github.com/HoboStank/icecore/releases/download/v1.2.0-rc1/icecore-probe-windows-x64.zip",
+      "sha256": "e207c707c1cf91248c24f77f330fcaf1f9e8fcafcd6fb11db8030ea740a94750"
     },
     "linux": {
       "name": "icecore-probe-linux-x64.tar.gz",
-      "url": null,
-      "sha256": null
+      "url": "https://github.com/HoboStank/icecore/releases/download/v1.2.0-rc1/icecore-probe-linux-x64.tar.gz",
+      "sha256": "e09deab8164063992d7d858fd15c21e8d947d24318726d926a2ef48a56c80739"
     }
   }
 }
