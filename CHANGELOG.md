@@ -9,6 +9,9 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
+  own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
+  memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
