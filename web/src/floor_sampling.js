@@ -298,7 +298,7 @@ function dtDie({ d, C, s }, anim) {
   const nd = $("#dt-needle", el), L = $("#dt-landed", el), last = DT.last;
   if (last < 0 || last >= d.rolls.length) {
     L.innerHTML = live0 ? `<span class="dim">Temperature zero: the die has one slice, so every roll lands on the top word.</span>`
-      : `<span class="dim">Roll the die. The needle lands on a number between 0 and 1; the slice under it is the next word.</span>`;
+      : `<span class="dim">Roll the die. The needle lands on a number between <span data-nonum="label">0 and 1</span>; the slice under it is the next word.</span>`;
   } else {
     const i = d.rolls[last], c = C[i], g = segs.find(q => q.i === i);
     const u = d.u ? d.u[last] : null;
