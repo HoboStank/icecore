@@ -171,7 +171,7 @@ Events:
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
     {"event": "done", "reason", "watched", "text", "prompt_how", "prompt_tokens", "reused_tokens",
-     "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
+     "memory": {"pos_min", "pos_max", "n_ctx", "state_bytes"}, "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
 
 - `experts` / `weights`: one list per layer, as in `trace` (`null` for a dense layer, and for the last layer of a
@@ -179,6 +179,9 @@ Events:
 - The prompt is read in pieces of n_ubatch with scores for the last token only, then each new token is one decode,
   like llama-server. The memory of the tokens a request shares with the last one is kept (`reused_tokens`), except
   for models whose memory cannot be rolled back.
+- `memory`: the notepad (KV cache and any running memory) after the answer. `pos_min` and `pos_max` are
+  `llama_memory_seq_pos_min/max` of sequence 0 (-1 when empty), `state_bytes` is `llama_state_seq_get_size(ctx, 0)`:
+  what llama.cpp would write to save this sequence (its notes, any running memory, and a little bookkeeping).
 - `--observe` defaults to `router` here. `out` (layer output sizes) costs a lot when reading a long prompt (below).
 - `decode_ms` is `llama_decode` plus synchronize only; `wall_ms` also counts scoring the next words, sampling and
   sending the lines.

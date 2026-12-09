@@ -1734,10 +1734,16 @@ static std::string cmd_live(const args_t & a) {
             llama_sampler_free(smpl);
             const int n_read = (int) (toks.size() - keep);
             st.passive = false;
+            // the notepad after this answer: cells sequence 0 holds, and the bytes llama.cpp would save for it
+            llama_memory_t mem_end = llama_get_memory(ctx);
+            const llama_pos pmin = llama_memory_seq_pos_min(mem_end, 0), pmax = llama_memory_seq_pos_max(mem_end, 0);
+            const size_t state_bytes = llama_state_seq_get_size(ctx, 0);
             emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"watched\": " + (plain ? "false" : "true") +
                  ", \"text\": " + json_str(out_text) +
                  ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
                  ", \"reused_tokens\": " + std::to_string(keep) +
+                 ", \"memory\": {\"pos_min\": " + std::to_string(pmin) + ", \"pos_max\": " + std::to_string(pmax) +
+                 ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"state_bytes\": " + std::to_string(state_bytes) + "}" +
                  ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(read_ms, 6) +
                  ", \"wall_ms\": " + jnum(read_wall, 6) + ", \"tok_s\": " + jnum(n_read ? n_read * 1000.0 / read_ms : 0, 6) +
                  "}, \"write\": {\"tokens\": " + std::to_string(written) + ", \"decode_ms\": " + jnum(write_ms, 6) +
