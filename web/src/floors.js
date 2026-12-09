@@ -51,7 +51,7 @@ const FLOORS = [
       ["Live starts with the fit calculator's settings", "helper/icecore/live.py#L46"],
       ["The engine's expert cache (icecore-engine)", "src/llama-moe-cache.cpp#L1244-L1258"]],
     next: ["The expert cache's hits and misses, lit on Live's plates: on the card, or fetched",
-      "How fast the cellar is: the measured trip time per word (with floor 0's memory road)"] },
+      "How fast the cellar is: the measured trip time per word (with the machine floor's memory road)"] },
   { n: 3, name: "Prompt and chat template", short: "Template", an: "the envelope your letter goes in", state: "partly",
     analogy: "The envelope. Your message goes inside an envelope that says who is talking. The model only ever reads the envelope.",
     see: "The chat template wraps your words with markers for who is speaking. Live already marks those template words.",
