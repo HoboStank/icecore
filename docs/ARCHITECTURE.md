@@ -28,6 +28,8 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
 web/src/                                the pages (template, css, js); tools/build.py makes web/dist/index.html
+  floors.js     the building's twelve floors (docs/roadmap/ROADMAP.md) and registerFloor(), where a new floor plugs in
+  building.js   the building: the home screen (#/building) and each floor's page (#/floor/N)
 tools/check_forbidden.py                fails the build on private words (M0-2)
 tools/check_real.py                     fails the build on RNGs, "PRETEND", or a number without its kind (M7-1)
 tests/                                  pytest
@@ -146,3 +148,26 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - One screen with the dock: its words row is hidden until the first question (CSS `:has(#dk-you:empty)`). If a
   page is still too tall at `FIT.min` zoom, `fitPane` gives the dock the `compact` class (one row) for that page;
   `render` and a resize take it off again.
+
+## The building (web/src/floors.js, web/src/building.js)
+The home screen: local AI as twelve floors, the machine at the bottom (0) to evals on the roof (11), with the floor
+table from `docs/roadmap/ROADMAP.md`. A page with no address opens it.
+```
+#/building        the whole building: the tower, a preview of the floor in focus, the ice core strip
+#/building/N      the same with floor N picked; the walk, the strip and the arrow keys set it with replaceState
+#/floor/N         inside floor N: a module's own room, or what exists today and what is not built yet
+```
+- `FLOORS` (floors.js): one entry per floor: name, analogy, `state` (`shown` | `partly` | `none`, as the roadmap
+  found it), `links` (pages that already show it: lit windows in the tower), `code` (files and lines it stands on,
+  shown as text, never fetched) and `next` (still to build: dark windows).
+- `FLOOR_REAL[n]` gives each floor's numbers from the open model `M` (and `STATE.machine`, `LX.state` when they
+  exist): `trace` (the strip), `cap` (one step of the walk) and `facts` (the floor's page). Every number goes
+  through `rd` / `ms` / `wk` / `na`, so the M7-1 audit covers them: it visits `#/building`, every `#/building/N` and
+  every `#/floor/N`.
+- A floor module plugs in from its own file, loaded after floors.js in `JS_ORDER`:
+  `registerFloor(n, { room(el, route), stop(), links, state })`, every key optional. `room` draws into a div under the
+  floor's title on `#/floor/N`; it is shrunk to fit one screen (down to 70%). `stop` runs when the page changes.
+  `links` are added to the floor's pages; `state` replaces the roadmap's state.
+- Today / Finished (kept in localStorage): Today hatches partly built floors and draws floors not started as
+  scaffolding; Finished lights every floor and window.
+- The prompt on the building is the user's own text (marked `data-nonum`). Floors 3 to 5 hand it to Follow one word.
