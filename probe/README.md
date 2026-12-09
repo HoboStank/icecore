@@ -72,10 +72,13 @@ tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `p
   the card, and Live passes it on unchanged. Places are the names of this build's memory types (`CPU`, `CUDA0`, ...).
 - `--n-cpu-moe N`: the expert tables of the first N layers stay in normal memory. It becomes the same kind of list.
 - `weights_on` in the answer (`trace`) and in the `ready` event (`live`) says where the tables really are, read from the
-  loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass):
+  loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass).
+  `tables` names every one of those tables under its place (a word table that is also the output table can be under two
+  places). Floor 2 of the building (`web/src/floor_placement.js`) draws each table there. Probes before it send no `tables`:
 
       {"places": [{"name": "CUDA0", "system_memory": false, "tensors", "layer_tensors", "bytes"},
                   {"name": "CPU_Mapped", ...}],
+       "tables": {"CUDA0": ["blk.0.attn_q.weight", ...], "CPU_Mapped": ["token_embd.weight", ...]},
        "plan": null | {"tensors": {"CPU_Mapped": ["blk.0.ffn_down_exps.weight", ...]}, "not_as_planned": []}}
 
   A plan's `CPU` means normal memory; llama.cpp picks the kind (`CPU_Mapped`, `CPU_REPACK`). `not_as_planned` lists

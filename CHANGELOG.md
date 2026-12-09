@@ -16,6 +16,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
   on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
   pointed out.
+- **Floor 2, the desk and the cellar** (loading and placement), its own room in the building. Every table of the
+  model, layer by layer, coloured by where llama.cpp really put it once Live loaded it (the probe's `weights_on` now
+  names every table under its place), how full each card is, and how much of one word's reading has to come from
+  normal memory.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
