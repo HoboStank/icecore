@@ -11,10 +11,10 @@
 
 const TP = { el: null, q: null, res: null, busy: false, err: "", think: false, showFile: false };
 const TP_SRC = {
-  live: "probe/icecore-probe.cpp:1610-1630 (cmd_live: llama_chat_apply_template, then the empty think block for thinking off)",
-  chat: "probe/icecore-probe.cpp:1970-2040 (cmd_chat: the same render, thinking on and off, cut into tokens, and the built-in templates that match)",
-  builtin: "probe/icecore-probe.cpp:2001-2006 (llama_chat_builtin_templates: each one tried on the same messages)",
-  route: "helper/icecore/api.py:271-279 (POST /api/chat; the file's own template text is read from the file by the helper)",
+  live: "probe/icecore-probe.cpp:1825-1845 (cmd_live: llama_chat_apply_template, then the empty think block for thinking off)",
+  chat: "probe/icecore-probe.cpp:2191-2261 (cmd_chat: the same render, thinking on and off, cut into tokens, and the built-in templates that match)",
+  builtin: "probe/icecore-probe.cpp:2222-2227 (llama_chat_builtin_templates: each one tried on the same messages)",
+  route: "helper/icecore/api.py:278-286 (POST /api/chat; the file's own template text is read from the file by the helper)",
 };
 
 // a piece of text with every character visible: spaces as dots, new lines as ↵ and a real line break

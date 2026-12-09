@@ -26,14 +26,14 @@ def test_in_build_order_and_registered():
 
 
 def test_cited_lines_say_what_the_rooms_say():
-    assert lines("probe/icecore-probe.cpp", 1970, 1970).startswith("static std::string cmd_chat(")
-    assert lines("probe/icecore-probe.cpp", 2040, 2040) == "}"
-    assert "llama_chat_builtin_templates" in lines("probe/icecore-probe.cpp", 2001, 2006)
-    live = lines("probe/icecore-probe.cpp", 1610, 1630)
+    assert lines("probe/icecore-probe.cpp", 2191, 2191).startswith("static std::string cmd_chat(")
+    assert lines("probe/icecore-probe.cpp", 2261, 2261) == "}"
+    assert "llama_chat_builtin_templates" in lines("probe/icecore-probe.cpp", 2222, 2227)
+    live = lines("probe/icecore-probe.cpp", 1825, 1845)
     assert "llama_chat_apply_template" in live and '<think>\\n\\n</think>\\n\\n' in live
-    assert lines("probe/icecore-probe.cpp", 607, 607).startswith("static std::string cmd_tokenize(")
-    assert '"/api/chat"' in lines("helper/icecore/api.py", 279, 279)
-    assert '"/api/tokenize"' in lines("helper/icecore/api.py", 287, 287)
+    assert lines("probe/icecore-probe.cpp", 608, 608).startswith("static std::string cmd_tokenize(")
+    assert '"/api/chat"' in lines("helper/icecore/api.py", 286, 286)
+    assert '"/api/tokenize"' in lines("helper/icecore/api.py", 294, 294)
     assert os.path.isfile(os.path.join(ROOT, "probe", "check_tokenize.py"))
 
 

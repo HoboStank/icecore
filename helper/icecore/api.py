@@ -233,6 +233,13 @@ def register(app):
             return 409, {"error": str(e), "state": live_engine.state()}
     app.route("POST", "/api/live/ask", live_ask)
 
+    def live_attn(q, b):
+        try:
+            return live_engine.attn(b)
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/attn", live_attn)
+
     def live_stream(q, headers):
         aid = q.get("answer")
         if not live_engine.exists(aid):
