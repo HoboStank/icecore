@@ -119,7 +119,7 @@ function svSweep() {
   const top = Math.max(...sw.runs.map(r => r.tok_s), 1), live = liveSpeed();
   const cols = sw.runs.map(r => {
     const per = r.decode_ms / r.calls;
-    const tag = r.size === 1 ? "like writing" : r.size === sp.n_ubatch ? "how Live reads" : "";
+    const tag = r.size === 1 ? "like writing" : r.size === Math.min(sp.n_ubatch, sw.tokens) ? "how Live reads" : "";   // a text shorter than n_ubatch goes in one piece
     return `<div class="sv-col${tag ? " mark" : ""}">
       <div class="sv-bar"><i style="height:${clamp(r.tok_s / top * 100, 1, 100)}%"><em>${ms(r.tok_s >= 100 ? fmt(Math.round(r.tok_s)) : r.tok_s.toFixed(1), `${sw.tokens} words ÷ ${r.decode_ms.toFixed(1)} ms, the fastest of ${r.repeats_ms.length} runs on this PC; ${SV_SRC.run}`)}</em></i></div>
       <div class="sv-size">${ms(fmt(r.size), "words per llama_decode call in this run")}</div>
