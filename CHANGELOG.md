@@ -12,6 +12,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 - **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
   own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
   memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.
+- **Floor 5, looking back** (attention), its own room in the building. Pick any word of the prompt and see how much
+  of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
+  on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
+  pointed out.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands

@@ -200,6 +200,24 @@ the same answers, token for token, on all six requests. Watching the routers hal
 because the callback splits the graph at every layer's router (48 stops per token); a dense model has no routers
 to stop at.
 
+#### The look-back table: `{"attn": {"messages": [...] | "prompt": str, "think": false, "word": -1}}`
+
+One word's attention to every word before it, in every attention layer and every head (floor 5's room). `word` is a
+token index; a negative one counts from the end, and it must be one of the first 512 tokens. The probe runs the text once
+on a second, small context with flash attention off, since flash attention fuses the step and leaves no node to read.
+It also sets `swa_full` so that cell i is token i in every layer. It reads the word's row of each `kq_soft_max-<layer>`
+node, every head, through the eval callback. Live's own context and memory are not touched.
+
+    {"event": "attn", "word", "prompt_tokens", "tokens": [{"i", "id", "piece"}...], "n_layer", "layers_seen",
+     "layers": [{"il", "seen", "n_head", "n_kv", "visible", "first_visible", "mask_type", "outside", "sum_min",
+                 "sum_max", "ran_on", "heads": [[share per earlier token]...]}...], "decode_ms", "attn_ms", ...}
+    {"event": "done", "reason": "attn", ...}
+
+- `visible` / `first_visible`: the cells the word's mask row leaves open (fewer than the word's position in a window layer).
+- `outside`: the most any head gave to cells after the word. The mask makes it zero; it is sent so a page can check that.
+- `sum_min` / `sum_max`: each head's row sum. It is 1, unless the model keeps an attention sink.
+- The ready event's `probe.features` lists `attn`; the helper (`POST /api/live/attn`) checks it first.
+
 ### `weights -m MODEL -t TENSOR --rows i,j,...`
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
 decoded with `ggml_get_type_traits(type)->to_float` (F32 copied as is). A row is `ne0` values; rows count across

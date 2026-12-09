@@ -18,12 +18,12 @@ const KV = {
 };
 // where each fact was found, so every claim on this page can be checked in the code
 const KV_SRC = {
-  noteType: "probe/icecore-probe.cpp:1480-1489 (cmd_live: llama_context_default_params(), type_k and type_v left as they are)",
+  noteType: "probe/icecore-probe.cpp:1684-1693 (cmd_live: llama_context_default_params(), type_k and type_v left as they are)",
   defType: "llama.cpp llama_context_default_params(): type_k = type_v = GGML_TYPE_F16",
-  liveCtx: "helper/icecore/live.py:27 (CTX = 8192, passed as -c at live.py:168)",
-  swaFull: "probe/icecore-probe.cpp:1485 (swa_full = false: window layers keep only their window, like llama-server)",
-  memDone: "probe/icecore-probe.cpp:1737-1746 (llama_memory_seq_pos_min/max and llama_state_seq_get_size after each answer)",
-  reuse: "probe/icecore-probe.cpp:1540-1549 and 1641 (the notes a question shares with the last one are kept: reused_tokens)",
+  liveCtx: "helper/icecore/live.py:27 (CTX = 8192, passed as -c at live.py:169)",
+  swaFull: "probe/icecore-probe.cpp:1689 (swa_full = false: window layers keep only their window, like llama-server)",
+  memDone: "probe/icecore-probe.cpp:1946-1955 (llama_memory_seq_pos_min/max and llama_state_seq_get_size after each answer)",
+  reuse: "probe/icecore-probe.cpp:1744-1753 and 1641 (the notes a question shares with the last one are kept: reused_tokens)",
   mixer: "web/src/arch.js:83-116 (attention, running memory or none, per layer, from its tables; window layers by llama.cpp's rule)",
 };
 const KV_NOTE_BYTES = 2;   // F16: two bytes per stored number (see KV_SRC.defType)
