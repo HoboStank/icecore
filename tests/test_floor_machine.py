@@ -32,17 +32,17 @@ def test_registers_floor_0_with_a_room():
 
 
 def test_cited_lines_say_what_the_room_says():
-    roads = lines(PROBE, 2696, 2824)
-    assert "static road_t road_read(" in lines(PROBE, 2696, 2696)
+    roads = lines(PROBE, 2985, 3113)
+    assert "static road_t road_read(" in lines(PROBE, 2985, 2985)
     for name in ("ggml_backend_graph_compute", "ggml_backend_tensor_set", "ggml_backend_tensor_get",
                  '\\"live_threads\\"', '\\"all_threads\\"', '\\"devices\\"'):
         assert name in roads, name
-    assert "if (a.threads > 0) { cp.n_threads = a.threads;" in lines(PROBE, 1900, 1900)
-    assert "llama_context_default_params().n_threads" in lines(PROBE, 2787, 2787)
-    assert "static std::string tables_on_json(" in lines(PROBE, 980, 980)
+    assert "if (a.threads > 0) { cp.n_threads = a.threads;" in lines(PROBE, 1903, 1903)
+    assert "llama_context_default_params().n_threads" in lines(PROBE, 3076, 3076)
+    assert "static std::string tables_on_json(" in lines(PROBE, 981, 981)
     assert '"tables_on"' in read(PROBE) or '\\"tables_on\\"' in read(PROBE)
     assert "threads" not in read("helper/icecore/live.py")  # Live never passes --threads
-    route = lines("helper/icecore/api.py", 330, 340)
+    route = lines("helper/icecore/api.py", 337, 347)
     assert "def roads(q, b):" in route and 'app.route("POST", "/api/roads", roads)' in route
 
 

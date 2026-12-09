@@ -62,7 +62,7 @@ async function runAudit() {
     ...M.layers.slice(0, 4).map(L => `#/layer/${L.il}`),
     ...[...new Set(M.layers.flatMap(L => L.partKeys.map(k => `#/layer/${L.il}/part/${k}`)))].slice(0, 40),
     ...(exL >= 0 ? [`#/layer/${exL}/expert/3`, `#/layer/${exL}/expert/3/neuron/0`] : [`#/layer/0/neuron/ffn/0`]),
-    "#/start", "#/follow", "#/storage", "#/project", ...(API.online ? [] : ["#/live"]), "#/quiz", "#/help"];   // #/live online switches Live on
+    "#/start", "#/follow", "#/storage", "#/project", "#/dice", ...(API.online ? [] : ["#/live"]), "#/quiz", "#/help"];   // #/live online switches Live on
   const bad = [], fit = [];
   for (const r of routes) {
     location.hash = r;

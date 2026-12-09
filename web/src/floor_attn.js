@@ -18,12 +18,12 @@ const AT = {
   head: null,        // one head of that layer (null: the heads' average)
 };
 const AT_SRC = {
-  request: "probe/icecore-probe.cpp:1603-1683 (attn_request: one run, a small second context, flash attention off)",
-  callback: "probe/icecore-probe.cpp:1509-1559 (attn_cb: the word's row of kq_soft_max-<layer>, every head, and its mask row)",
-  noFlash: "probe/icecore-probe.cpp:1625 (flash attention fuses this step, so it is switched off for this run only)",
-  swaFull: "probe/icecore-probe.cpp:1624 (window layers keep every cell, so cell i is word i in every layer)",
-  maxTok: "probe/icecore-probe.cpp:1489 (the word must be one of the first 512 tokens)",
-  helper: "helper/icecore/live.py:305 and helper/icecore/api.py:241 (POST /api/live/attn)",
+  request: "probe/icecore-probe.cpp:1606-1686 (attn_request: one run, a small second context, flash attention off)",
+  callback: "probe/icecore-probe.cpp:1512-1562 (attn_cb: the word's row of kq_soft_max-<layer>, every head, and its mask row)",
+  noFlash: "probe/icecore-probe.cpp:1628 (flash attention fuses this step, so it is switched off for this run only)",
+  swaFull: "probe/icecore-probe.cpp:1627 (window layers keep every cell, so cell i is word i in every layer)",
+  maxTok: "probe/icecore-probe.cpp:1492 (the word must be one of the first 512 tokens)",
+  helper: "helper/icecore/live.py:310 and helper/icecore/api.py:248 (POST /api/live/attn)",
 };
 const atHow = "llama.cpp's own share on this PC: kq_soft_max, read by icecore-probe's attn request";
 

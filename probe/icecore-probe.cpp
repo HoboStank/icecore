@@ -38,6 +38,7 @@
 #include <iostream>
 #include <list>
 #include <map>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -486,7 +487,7 @@ static std::string devices_json() {
 static std::string probe_json() {
     return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
            "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD +
-           "\", \"features\": [\"attn\", \"speed\"]}";   // live requests this probe knows beyond 1.1.0's
+           "\", \"features\": [\"attn\", \"speed\", \"dice\", \"top_k_top_p\"]}";   // live requests this probe knows beyond 1.1.0's
 }
 
 static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
@@ -1328,6 +1329,8 @@ static std::string cmd_trace(const args_t & a) {
 // the page can light up the model while it works. One process keeps the model loaded and reads requests from stdin,
 // one JSON object per line:
 //   {"messages": [{"role": "user", "content": "..."}, ...], "max": 256, "think": false, "temp": 0, "seed": 1,
+//    "top_k": 40, "top_p": 0.95, "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}
+//   or  {"dice": {...}} (the dice tray: the sampler chain one sampler at a time, see dice below)  or  {"quit": true}
 //    "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}  or  {"quit": true}
 //   or  {"attn": {...}} (one word's look-back table, see attn_request above)
 // It answers with JSON lines: {"event": "ready", ...} once; then per request {"event": "step", ...} for every token
@@ -1982,6 +1985,282 @@ static std::string cmd_live(const args_t & a) {
 
     std::vector<llama_token> cached;   // the tokens whose memory the context holds
     std::string line;
+    // read one request's prompt: render it (chat template) or take it as given, keep what the context already holds,
+    // and read the rest in pieces of n_ubatch. Scores are kept for the last token only (like llama-server).
+    struct read_out { std::vector<llama_token> toks; size_t keep = 0; std::string how; double read_ms = 0, read_wall = 0; };
+    auto read_prompt = [&](const jval & body, bool think, bool plain, bool read_picks) -> read_out {
+        // the text: rendered with the model's chat template (llama.cpp's built-in templates), or as given
+        std::string text, how;
+        if (const jval * msgs = body.get("messages")) {
+            const char * tmpl = llama_model_chat_template(model, nullptr);
+            if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+            std::vector<std::string> roles, contents;
+            for (auto & m : msgs->a) {
+                const jval * r = m.get("role");
+                const jval * c = m.get("content");
+                if (!r || !c) throw probe_error("each message needs role and content");
+                roles.push_back(r->s);
+                contents.push_back(c->s);
+            }
+            std::vector<llama_chat_message> cm;
+            size_t total = 0;
+            for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+            std::vector<char> buf(total * 2 + 4096);
+            int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+            if (n > (int) buf.size()) {
+                buf.resize(n + 1);
+                n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+            }
+            if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+            text.assign(buf.data(), n);
+            how = "llama_chat_apply_template";
+            // thinking off: the empty think block llama-server's Qwen3 template adds for enable_thinking false
+            if (!think) {
+                const auto tt = tokenize(vocab, "<think>", false, true);
+                if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                    text += "<think>\n\n</think>\n\n";
+                    how += " + empty <think></think> (thinking off)";
+                }
+            }
+        } else if (const jval * p = body.get("prompt")) {
+            text = p->s;
+            how = "as given";
+        } else {
+            throw probe_error("a request needs \"messages\" or \"prompt\"");
+        }
+        const auto toks = tokenize(vocab, text, true, true);
+        if (toks.empty()) throw probe_error("the request gave no tokens");
+        if ((int) toks.size() + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; the context holds %d", toks.size(), n_ctx));
+
+        // keep the memory of the tokens this prompt shares with the last one (like llama-server), else start over
+        size_t keep = 0;
+        while (keep < cached.size() && keep < toks.size() && cached[keep] == toks[keep]) ++keep;
+        if (keep == toks.size()) --keep;   // the last prompt token is always read again, for its scores
+        llama_memory_t mem = llama_get_memory(ctx);
+        if (keep < cached.size()) {
+            if (no_rollback || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
+                llama_memory_clear(mem, true);
+                keep = 0;
+            }
+        }
+        cached.assign(toks.begin(), toks.begin() + keep);
+
+        // read the prompt in pieces of n_ubatch; scores are kept for the last token only (like llama-server)
+        double read_ms = 0.0;
+        const auto r0 = std::chrono::steady_clock::now();
+        for (size_t i = keep; i < toks.size(); i += n_ubatch) {
+            const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+            batch.n_tokens = n;
+            st.out_pos.clear();
+            for (int k = 0; k < n; ++k) {
+                batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                const bool out = i + k == toks.size() - 1;
+                batch.logits[k] = out;
+                if (out) st.out_pos.push_back((int) (i + k));
+            }
+            st.pos0 = (int) i; st.n_tok = n;
+            for (auto & L : st.layers) { L.topk_seen = 0; L.out_seen = 0; }
+            const auto d0 = std::chrono::steady_clock::now();
+            if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading the prompt");
+            llama_synchronize(ctx);
+            read_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+            if (!st.bad.empty()) { const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
+            for (int k = 0; k < n; ++k) {
+                const int pos = (int) (i + k);
+                if (read_picks && !plain) {
+                    const std::string lj = layers_json(pos);
+                    emit("{\"event\": \"step\", \"phase\": \"read\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
+                         token_json(vocab, toks[pos]) + (lj.empty() ? "" : ", " + lj) + "}");
+                } else if (!plain) {
+                    layers_json(pos);   // clears the record
+                }
+            }
+            cached.insert(cached.end(), toks.begin() + i, toks.begin() + i + n);
+        }
+        const double read_wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
+        read_out R;
+        R.toks = toks; R.keep = keep; R.how = how; R.read_ms = read_ms; R.read_wall = read_wall;
+        return R;
+    };
+    // ---- the dice tray: llama.cpp's own samplers, one at a time, on the scores after a prompt ----
+    // {"dice": {"messages": [...] | "prompt": "...", "think": false, "top_k": 40, "top_p": 0.95, "temp": 0.8, "seed": 1,
+    //           "rolls": 100, "show": 200, "beyond": 12}}
+    // Runs the same four samplers Live's chain runs (top-k, top-p, temperature, the seeded die), in the same order,
+    // with llama_sampler_apply on one candidate array, and sends what each one left. Then it throws that die `rolls`
+    // times (one seeded die, thrown again and again, as it is through one answer) and runs llama.cpp's greedy
+    // sampler on the same scores: what every Live answer without a temperature writes.
+    auto dice = [&](const jval & d) {
+        auto num_or = [&](const char * k, double dflt) { const jval * v = d.get(k); return v && v->k == jval::NUM ? v->n : dflt; };
+        const jval * jth = d.get("think");
+        const bool think = jth ? jth->b : false;
+        const double k_d = num_or("top_k", 40), p_d = num_or("top_p", 0.95), t_d = num_or("temp", 0.8), s_d = num_or("seed", 1);
+        if (!(k_d >= 1 && k_d <= n_vocab)) throw probe_error(fmt("dice: top_k must be 1 to %d", n_vocab));
+        if (!(p_d > 0 && p_d <= 1)) throw probe_error("dice: top_p must be above 0 and at most 1");
+        if (!(t_d >= 0 && t_d <= 100)) throw probe_error("dice: temp must be 0 to 100");
+        // 4294967295 is LLAMA_DEFAULT_SEED: llama.cpp would pick a seed from the clock, and the rolls could not be replayed
+        if (!(s_d >= 0 && s_d < 4294967295.0)) throw probe_error("dice: seed must be 0 to 4294967294");
+        const int top_k = (int) k_d;
+        const float top_p = (float) p_d, temp = (float) t_d;
+        const uint32_t seed = (uint32_t) s_d;
+        const int rolls = std::max(0, std::min((int) num_or("rolls", 1), 10000));
+        const int show = std::max(1, std::min((int) num_or("show", 200), 2000));
+        const int beyond = std::max(0, std::min((int) num_or("beyond", 12), 200));
+
+        st.passive = !a.plain;          // no picks are needed: the engine never stops at a router
+        const read_out R = read_prompt(d, think, true, false);
+        st.passive = false;
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const float * logits = llama_get_logits_ith(ctx, -1);
+        if (!logits) throw probe_error("dice: llama.cpp kept no scores for the last token");
+        // every word's chance at temperature 1, softmax over the whole vocabulary in double (as next_top_json)
+        double mx = -INFINITY;
+        for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
+        double z = 0.0;
+        for (int v = 0; v < n_vocab; ++v) z += std::exp((double) logits[v] - mx);
+        const double lz = std::log(z);
+        auto p_vocab = [&](llama_token v) { return std::exp((double) logits[v] - mx - lz); };
+
+        std::vector<llama_token_data> base(n_vocab);
+        for (llama_token v = 0; v < n_vocab; ++v) base[v] = { v, logits[v], 0.0f };
+
+        // Live today: llama.cpp's greedy sampler on the same scores
+        llama_token greedy;
+        {
+            std::vector<llama_token_data> g = base;
+            llama_token_data_array ga = { g.data(), g.size(), -1, false };
+            llama_sampler * sg = llama_sampler_init_greedy();
+            llama_sampler_apply(sg, &ga);
+            llama_sampler_free(sg);
+            if (ga.selected < 0) throw probe_error("dice: the greedy sampler selected nothing");
+            greedy = g[ga.selected].id;
+        }
+
+        // the chain, one sampler at a time, on one array (llama_sampler_sample fills it the same way: every token, its
+        // score, unsorted)
+        llama_sampler * smp[4] = { llama_sampler_init_top_k(top_k), llama_sampler_init_top_p(top_p, 1),
+                                   llama_sampler_init_temp(temp), llama_sampler_init_dist(seed) };
+        auto free_all = [&]() { for (auto * s : smp) llama_sampler_free(s); };
+        std::vector<llama_token_data> cur = base;
+        llama_token_data_array arr = { cur.data(), cur.size(), -1, false };
+        llama_sampler_apply(smp[0], &arr);
+        const std::vector<llama_token_data> after_k(cur.begin(), cur.begin() + arr.size);
+        llama_sampler_apply(smp[1], &arr);
+        // top-p writes its own chances into the array (softmax over what top-k kept), for the whole top-k set; at p 1 it
+        // returns at once and writes nothing
+        const bool p_ran = top_p < 1.0f;
+        const std::vector<llama_token_data> after_p_all(cur.begin(), cur.begin() + after_k.size());
+        const size_t n_p = arr.size;
+        std::vector<char> kept_p(n_vocab, 0);
+        for (size_t i = 0; i < n_p; ++i) kept_p[cur[i].id] = 1;
+        llama_sampler_apply(smp[2], &arr);
+        const std::vector<llama_token_data> after_t(cur.begin(), cur.begin() + arr.size);
+        const bool sorted_t = arr.sorted;
+
+        std::vector<int> at(n_vocab, -1);   // token id -> its place in the top-k list
+        for (size_t i = 0; i < after_k.size(); ++i) at[after_k[i].id] = (int) i;
+        std::vector<float> p_topk(after_k.size(), NAN), logit_t(after_k.size(), NAN), p_final(after_k.size(), NAN);
+        if (p_ran) for (auto & c : after_p_all) if (at[c.id] >= 0) p_topk[at[c.id]] = c.p;
+        for (auto & c : after_t) if (at[c.id] >= 0) logit_t[at[c.id]] = c.logit;
+
+        // the die: llama.cpp's dist sampler, thrown on a fresh copy of the same array each time
+        std::vector<int> roll_at;
+        std::vector<double> roll_u;
+        // its number, reproduced: a std::mt19937 with the same seed and the same uniform_real_distribution as
+        // llama_sampler_dist_apply, walked over the same chances. Sent only if it lands where llama.cpp's die landed on
+        // every roll (the two are separate builds of the C++ library, so this is checked, not assumed)
+        std::mt19937 twin(seed);
+        bool twin_ok = true;
+        for (int r = 0; r < rolls; ++r) {
+            std::vector<llama_token_data> c = after_t;
+            llama_token_data_array ca = { c.data(), c.size(), -1, sorted_t };
+            llama_sampler_apply(smp[3], &ca);
+            if (ca.selected < 0 || ca.selected >= (int64_t) c.size()) { free_all(); throw probe_error("dice: the die selected nothing"); }
+            if (r == 0) for (auto & x : c) if (at[x.id] >= 0) p_final[at[x.id]] = x.p;
+            roll_at.push_back(at[c[ca.selected].id]);
+            std::uniform_real_distribution<double> ud(0.0f, 1.0f);
+            const double u = ud(twin);
+            roll_u.push_back(u);
+            int64_t mine = c.size() == 1 ? 0 : -1;
+            if (mine < 0) {
+                float max_l = after_t[0].logit;
+                if (!sorted_t) for (auto & x : after_t) max_l = std::max(max_l, x.logit);
+                double sum_cum = 0.0;
+                std::vector<float> e(after_t.size());
+                for (size_t i = 0; i < after_t.size(); ++i) { e[i] = expf(after_t[i].logit - max_l); sum_cum += e[i]; }
+                const double tgt = sum_cum * u;
+                double run = 0.0;
+                for (size_t i = 0; i < e.size(); ++i) { run += e[i]; if (run >= tgt) { mine = (int64_t) i; break; } }
+                if (mine < 0) mine = (int64_t) e.size() - 1;
+            }
+            if (mine != ca.selected) twin_ok = false;
+        }
+        std::string names = "[";
+        for (int i = 0; i < 4; ++i) names += (i ? ", " : "") + json_str(llama_sampler_name(smp[i]));
+        names += "]";
+        free_all();
+
+        // the words just past top-k's cut, by score (what top-k threw out first)
+        std::vector<llama_token> past;
+        if (beyond > 0 && (int) after_k.size() < n_vocab) {
+            const int want = std::min(n_vocab, (int) after_k.size() + beyond);
+            std::vector<llama_token> order(n_vocab);
+            for (int v = 0; v < n_vocab; ++v) order[v] = v;
+            std::partial_sort(order.begin(), order.begin() + want, order.end(), [&](llama_token x, llama_token y) {
+                return logits[x] != logits[y] ? logits[x] > logits[y] : x < y;
+            });
+            for (int i = 0; i < want && (int) past.size() < beyond; ++i) if (at[order[i]] < 0) past.push_back(order[i]);
+        }
+        double mass_k = 0.0;
+        for (auto & c : after_k) mass_k += p_vocab(c.id);
+        const double dice_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+        auto f_or_null = [](float v, int digits) { return std::isnan(v) ? std::string("null") : jnum(v, digits); };
+        std::string cands = "[";
+        for (size_t i = 0; i < after_k.size() && (int) i < show; ++i) {
+            const auto & c = after_k[i];
+            std::string tj = token_json(vocab, c.id);
+            tj.pop_back();
+            cands += (i ? ", " : "") + tj + ", \"logit\": " + jnum(c.logit, 7) + ", \"p_vocab\": " + jnum(p_vocab(c.id), 7) +
+                     ", \"p_topk\": " + f_or_null(p_topk[i], 7) + ", \"kept_p\": " + (kept_p[c.id] ? "true" : "false") +
+                     ", \"logit_t\": " + (std::isinf(logit_t[i]) ? std::string("\"-inf\"") : f_or_null(logit_t[i], 7)) +
+                     ", \"p_final\": " + f_or_null(p_final[i], 7) + "}";
+        }
+        cands += "]";
+        std::string pj = "[";
+        for (size_t i = 0; i < past.size(); ++i) {
+            std::string tj = token_json(vocab, past[i]);
+            tj.pop_back();
+            pj += (i ? ", " : "") + tj + ", \"logit\": " + jnum(logits[past[i]], 7) + ", \"p_vocab\": " + jnum(p_vocab(past[i]), 7) + "}";
+        }
+        pj += "]";
+        std::string rj = "[", uj = "[";
+        for (size_t i = 0; i < roll_at.size(); ++i) {
+            rj += (i ? "," : "") + std::to_string(roll_at[i]);
+            uj += (i ? "," : "") + jnum(roll_u[i], 9);
+        }
+        rj += "]"; uj += "]";
+        std::string gj = token_json(vocab, greedy);
+        gj.pop_back();
+        gj += ", \"at\": " + std::to_string(at[greedy]) + "}";
+        emit("{\"event\": \"dice\", \"pos\": " + std::to_string(R.toks.size() - 1) + ", \"n_vocab\": " + std::to_string(n_vocab) +
+             ", \"settings\": {\"top_k\": " + std::to_string(top_k) + ", \"top_p\": " + jnum(top_p, 6) + ", \"min_keep\": 1" +
+             ", \"temp\": " + jnum(temp, 6) + ", \"seed\": " + std::to_string(seed) + ", \"rolls\": " + std::to_string(rolls) +
+             "}, \"chain\": " + names + ", \"sizes\": {\"vocab\": " + std::to_string(n_vocab) + ", \"top_k\": " +
+             std::to_string(after_k.size()) + ", \"top_p\": " + std::to_string(n_p) + ", \"temp\": " + std::to_string(after_t.size()) +
+             "}, \"top_p_ran\": " + (p_ran ? "true" : "false") + ", \"mass_top_k\": " + jnum(mass_k, 9) +
+             ", \"greedy\": " + gj + ", \"cands\": " + cands + ", \"shown\": " + std::to_string(std::min((int) after_k.size(), show)) +
+             ", \"beyond\": " + pj + ", \"rolls\": " + rj + ", \"u\": " + (twin_ok ? uj : std::string("null")) +
+             ", \"u_check\": " + json_str(rolls == 0 ? "no rolls" : twin_ok ? "the same die number lands on llama.cpp's pick on every roll"
+                                                       : "differs from llama.cpp's die on this build: not sent") +
+             ", \"dice_ms\": " + jnum(dice_ms, 6) + "}");
+        const int n_read = (int) (R.toks.size() - R.keep);
+        emit("{\"event\": \"done\", \"reason\": \"dice\", \"watched\": false, \"text\": \"\", \"prompt_how\": " + json_str(R.how) +
+             ", \"prompt_tokens\": " + std::to_string(R.toks.size()) + ", \"reused_tokens\": " + std::to_string(R.keep) +
+             ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(R.read_ms, 6) +
+             ", \"wall_ms\": " + jnum(R.read_wall, 6) + ", \"tok_s\": " + jnum(n_read ? n_read * 1000.0 / R.read_ms : 0, 6) + "}}");
+    };
     while (std::getline(std::cin, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line.empty()) continue;
@@ -1990,6 +2269,11 @@ static std::string cmd_live(const args_t & a) {
             const jval req = jr.value();
             if (req.k != jval::OBJ) throw probe_error("a request is one JSON object per line");
             if (const jval * q = req.get("quit"); q && q->b) break;
+            if (const jval * jd = req.get("dice")) {
+                if (jd->k != jval::OBJ) throw probe_error("\"dice\" is one JSON object");
+                dice(*jd);
+                continue;
+            }
             if (const jval * jsp = req.get("speed")) {   // floor 8: reading and writing speed, measured apart
                 st.passive = !a.plain;
                 cached.clear();                            // the speed run empties the memory
@@ -2008,6 +2292,11 @@ static std::string cmd_live(const args_t & a) {
             const double temp = jt ? jt->n : 0.0;
             const jval * js = req.get("seed");
             const uint32_t seed = js ? (uint32_t) js->n : 1;
+            // the chain's cuts when temp is above 0 (top-k 40, top-p 0.95 unless the request says)
+            const jval * jtk = req.get("top_k");
+            const int top_k = jtk ? std::max(1, (int) jtk->n) : 40;
+            const jval * jtp = req.get("top_p");
+            const float top_p = jtp ? (float) std::max(0.0, std::min(1.0, jtp->n)) : 0.95f;
             const jval * jk = req.get("top");
             const int topk = jk ? std::max(1, (int) jk->n) : 5;
             const jval * jr2 = req.get("read_picks");
@@ -2115,8 +2404,8 @@ static std::string cmd_live(const args_t & a) {
             llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
             if (temp <= 0.0) llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
             else {
-                llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
-                llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.95f, 1));
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_k(top_k));
+                llama_sampler_chain_add(smpl, llama_sampler_init_top_p(top_p, 1));
                 llama_sampler_chain_add(smpl, llama_sampler_init_temp((float) temp));
                 llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
             }

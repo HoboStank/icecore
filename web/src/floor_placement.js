@@ -9,10 +9,10 @@
 
 const PL = { el: null, layer: null, timer: null, seen: null };
 const PL_SRC = {
-  weightsOn: "probe/icecore-probe.cpp:934-990 (weights_json: the tables the graph used in the discovery pass, by place)",
+  weightsOn: "probe/icecore-probe.cpp:935-991 (weights_json: the tables the graph used in the discovery pass, by place)",
   readme: "probe/README.md:107-119 (weights_on: places, tables, plan)",
-  fit: "helper/icecore/live.py:95-107 (Live starts with llama.cpp's fit calculator's settings)",
-  engine: "helper/icecore/live.py:471 (the Live state carries the ready event's devices and weights_on)",
+  fit: "helper/icecore/live.py:97-109 (Live starts with llama.cpp's fit calculator's settings)",
+  engine: "helper/icecore/live.py:518 (the Live state carries the ready event's devices and weights_on)",
 };
 
 // what Live loaded, if it is this model
