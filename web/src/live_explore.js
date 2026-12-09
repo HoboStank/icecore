@@ -690,7 +690,8 @@ function lxInfo() {
     question: llama.cpp works out next-word chances only after its last word.</div></div>` :
     `<div class="lx-card"><div class="lx-h">${s.read ? "The answer's first word" : "Next word"}</div><div class="lx-sub">${s.next.slice(0, 4).map((t, k) =>
     `<span data-nonum="label">${esc(nextText(t))}</span> ${ms((t.prob * 100).toFixed(t.prob < 0.01 ? 2 : 0) + "%",
-      "the model's own score for this next word, as a chance (softmax over the whole vocabulary), on this PC")}`).join(" · ")}</div></div>`;
+      "the model's own score for this next word, as a chance (softmax over the whole vocabulary), on this PC")}`).join(" · ")}</div>
+    <div class="lx-sub"><a href="#/dice" data-tip="The dice tray: how llama.cpp turns these chances into one word, step by step, on this model">How one of them gets picked: the dice tray →</a></div></div>`;
   // the same frame as the other panels (head + body), so fitInfo() shrinks it to fit the screen
   $("#info").innerHTML = `<div class="info-head"><div><span class="chip" style="color:var(--exp);border-color:var(--exp)">${replay ? "replay" : "live"}</span>${s.think ? `<span class="chip">thinking</span>` : ""}${s.read ? `<span class="chip">${s.tpl ? "chat template" : "your question"}</span>` : ""}</div>
     <h2>Right now: “${esc(chipText(s))}”</h2>${engine}</div><div class="info-body"><div class="info-tab">${layerHtml}${next}${stats}</div></div>`;

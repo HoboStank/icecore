@@ -11,9 +11,9 @@
 
 const EV = { el: null, id2: "", busy: false, err: "", res: null, tok: -1, prog: "" };
 const EV_SRC = {
-  cmd: "probe/icecore-probe.cpp:2243-2476 (cmd_eval: perplexity on the text, greedy answers, the known answers scored)",
+  cmd: "probe/icecore-probe.cpp:2532-2765 (cmd_eval: perplexity on the text, greedy answers, the known answers scored)",
   grade: "helper/icecore/probe.py:186-193 (grade: the answer contains the known answer as whole words, ignoring case and punctuation)",
-  route: "helper/icecore/api.py:304-327 (eval_job, POST /api/eval: the same job on each file, one after the other, placed like a trace)",
+  route: "helper/icecore/api.py:311-334 (eval_job, POST /api/eval: the same job on each file, one after the other, placed like a trace)",
 };
 // the fixed list: one short text written for icecore, and questions whose answers are single, well-known words
 const EV_SET = {

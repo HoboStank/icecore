@@ -190,8 +190,8 @@ Loads the model once, then answers requests one at a time: one JSON object per l
 line on stdout (flushed after every line). This is what icecore's Live mode reads from.
 
 A request: `{"messages": [{"role", "content"}...]}` (rendered with `llama_chat_apply_template`) or `{"prompt": str}`
-(used as given), plus `"max"` (new tokens, default 256), `"temp"` (0 = greedy, the default; above 0: top-k 40,
-top-p 0.95, temperature, then `"seed"`, default 1), `"top"` (next-word scores per step, default 5), `"read_picks"`
+(used as given), plus `"max"` (new tokens, default 256), `"temp"` (0 = greedy, the default; above 0: top-k
+`"top_k"` (default 40), top-p `"top_p"` (default 0.95), temperature, then the die, seeded with `"seed"`, default 1), `"top"` (next-word scores per step, default 5), `"read_picks"`
 (default true: stream the picks of the prompt's tokens too) and `"think"` (default true; false adds the empty
 `<think></think>` block llama-server's Qwen3 template adds for `enable_thinking: false`, when the model has that
 token), and `"watch"` (default true; false runs this one request with the callback asking for nothing, so the engine
@@ -209,6 +209,34 @@ Events:
     {"event": "done", "reason", "watched", "text", "prompt_how", "prompt_tokens", "reused_tokens",
      "memory": {"pos_min", "pos_max", "n_ctx", "state_bytes"}, "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
+
+The `ready` event's `probe` says which live requests this probe knows beyond the basic ones: `"features": ["attn", "speed", "dice", "top_k_top_p"]`.
+
+**The dice tray**: `{"dice": {"messages" | "prompt", "think": false, "top_k": 40, "top_p": 0.95, "temp": 0.8,
+"seed": 1, "rolls": 1, "show": 200, "beyond": 12}}` reads the prompt (sharing memory with the last request, like an
+answer), then runs llama.cpp's own samplers on the last token's scores, one at a time with `llama_sampler_apply` on
+one candidate array, in the order Live's chain runs them: `top_k`, `top_p` (min_keep 1), `temp`, `dist`. It sends
+what each one left, throws the same seeded die `rolls` times on fresh copies of what `temp` left, and runs llama.cpp's
+greedy sampler on the same scores (what an answer with `temp` 0 writes). Nothing is written. Answer:
+
+    {"event": "dice", "pos", "n_vocab", "settings": {...}, "chain": [sampler names], "top_p_ran",
+     "sizes": {"vocab", "top_k", "top_p", "temp"}, "mass_top_k", "greedy": {"id", "piece", "at"},
+     "cands": [{"id", "piece", "logit", "p_vocab", "p_topk", "kept_p", "logit_t", "p_final"}], "shown",
+     "beyond": [{"id", "piece", "logit", "p_vocab"}], "rolls": [index into cands], "u": [float] | null, "u_check",
+     "dice_ms"}
+    {"event": "done", "reason": "dice", "prompt_tokens", "reused_tokens", "read": {...}}
+
+- `cands`: what top-k kept, in llama.cpp's order (highest score first). `p_vocab`: the chance over the whole
+  vocabulary at temperature 1 (float64, as `next`). `p_topk`: top-p's own chances (its softmax over what top-k kept),
+  `null` when top-p did nothing (`top_p` 1). `kept_p`: top-p kept it. `logit_t`: the score after temperature
+  (`"-inf"`: temperature 0 dropped it). `p_final`: the die's own chance (its softmax after temperature), from its
+  first throw.
+- `beyond`: the next words by score after top-k's cut. `mass_top_k`: the chance top-k kept, out of 1.
+- `u`: the die's number for each throw, reproduced with a `std::mt19937` on the same seed and the same
+  `uniform_real_distribution<double>` as `llama_sampler_dist_apply`, and sent only if it lands on llama.cpp's pick on
+  every throw (`u_check` says which).
+- The first throw is the word an answer with the same `temp`, `top_k`, `top_p` and `seed` writes first (tested:
+  `tests/test_dice.py`).
 
 - `experts` / `weights`: one list per layer, as in `trace` (`null` for a dense layer, and for the last layer of a
   prompt token whose scores were not asked for). A model without experts sends no `experts` key.

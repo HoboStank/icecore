@@ -9,10 +9,10 @@
 
 const SV = { el: null, busy: false, err: "", res: null, q: null, max: 64 };
 const SV_SRC = {
-  run: "probe/icecore-probe.cpp:1733-1863 (speed_run: every call is llama_decode plus llama_synchronize, timed with std::chrono::steady_clock)",
-  render: "probe/icecore-probe.cpp:1695-1731 (speed_render: your words in the model's chat template, thinking off as Live does it)",
-  request: "probe/icecore-probe.cpp:1993-1999 (the speed request in Live's loop; the notepad is emptied)",
-  helper: "helper/icecore/live.py:343 (Session.speed) and helper/icecore/api.py:243-248 (POST /api/live/speed)",
+  run: "probe/icecore-probe.cpp:1736-1866 (speed_run: every call is llama_decode plus llama_synchronize, timed with std::chrono::steady_clock)",
+  render: "probe/icecore-probe.cpp:1698-1734 (speed_render: your words in the model's chat template, thinking off as Live does it)",
+  request: "probe/icecore-probe.cpp:2277-2283 (the speed request in Live's loop; the notepad is emptied)",
+  helper: "helper/icecore/live.py:348 (Session.speed) and helper/icecore/api.py:250-255 (POST /api/live/speed)",
 };
 const svTok = (v, how) => ms((v >= 100 ? Math.round(v) : v.toFixed(1)) + " words/s", how);
 const svMs = (v, how) => ms((v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + " ms", how);
@@ -119,7 +119,7 @@ function svSweep() {
   const top = Math.max(...sw.runs.map(r => r.tok_s), 1), live = liveSpeed();
   const cols = sw.runs.map(r => {
     const per = r.decode_ms / r.calls;
-    const tag = r.size === 1 ? "like writing" : r.size === sp.n_ubatch ? "how Live reads" : "";
+    const tag = r.size === 1 ? "like writing" : r.size === Math.min(sp.n_ubatch, sw.tokens) ? "how Live reads" : "";   // a text shorter than n_ubatch goes in one piece
     return `<div class="sv-col${tag ? " mark" : ""}">
       <div class="sv-bar"><i style="height:${clamp(r.tok_s / top * 100, 1, 100)}%"><em>${ms(r.tok_s >= 100 ? fmt(Math.round(r.tok_s)) : r.tok_s.toFixed(1), `${sw.tokens} words ÷ ${r.decode_ms.toFixed(1)} ms, the fastest of ${r.repeats_ms.length} runs on this PC; ${SV_SRC.run}`)}</em></i></div>
       <div class="sv-size">${ms(fmt(r.size), "words per llama_decode call in this run")}</div>
