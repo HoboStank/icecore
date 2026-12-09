@@ -59,7 +59,7 @@ const FLOORS = [
     code: [["The probe applies the model's own template (trace)", "probe/icecore-probe.cpp#L916-L935"],
       ["The same for Live", "probe/icecore-probe.cpp#L1499-L1528"],
       ["Live tells your words from the template's", "web/src/live_explore.js#L362-L366"]],
-    next: ["Several turns: how the envelope grows over a whole chat", "Tool calls and system prompts in the envelope (with floor 9)"] },
+    next: ["Several turns: how the envelope grows over a whole chat", "Tool calls and system prompts in the envelope (with the helpers floor)"] },
   { n: 4, name: "Tokenizer", short: "Tokenizer", an: "cutting the letter into numbered bricks", state: "partly",
     analogy: "Cutting the letter into numbered bricks. The model never sees letters, only brick numbers.",
     see: "Your text cut into tokens, each a number in the file's vocabulary. Follow one word shows them as chips.",
