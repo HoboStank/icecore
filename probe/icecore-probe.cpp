@@ -5,6 +5,8 @@
 //                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [-ot PLAN] [--no-callback]
 //   icecore-probe live     -m MODEL [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [--observe router[,out]]
 //                          [--no-callback] (requests on stdin)
+//   icecore-probe eval     -m MODEL --file JOB.json [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN]   (floor 11: perplexity
+//                          on a fixed text, a question set answered greedily, the known answers scored)
 //   icecore-probe devices  (every device llama.cpp finds, with its PCI bus id)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   icecore-probe check    [--backend CUDA] [--seconds N] [--why FILE]   (no model: can this build compute on the card?)
@@ -30,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -1975,6 +1978,296 @@ static std::string cmd_live(const args_t & a) {
     return "";
 }
 
+// ------------------------------------------------------------------ eval
+//
+// Floor 11, the inspector: how good is this file, measured against a fixed list. One run, one model, one JSON answer:
+//   1. perplexity: the job's text is read once, and at every position the model's chance for the word that really
+//      comes next is taken from its full softmax (double, temperature 1, like next_top_json). Surprise = -ln(chance);
+//      perplexity = e^(mean surprise). Every token after the first is scored (the first has nothing before it).
+//   2. questions: each question goes in the model's own chat template (thinking off, as Live's "think": false), the
+//      answer is written greedily (always the top word: no die, so two runs and two files are comparable), and the
+//      known answer is also scored word by word as if the model had written it (its chance, its rank).
+// The job comes in a file (--file JOB.json):
+//   {"text": "...", "questions": [{"id": "q1", "ask": "...", "answer": "Paris"}], "max": 48, "think": false, "top": 3}
+// Grading (does the answer contain the known answer?) is not done here: the helper does it, and says how.
+
+// one row of logits as chances: the chance and rank of `want`, the top few, and the row's own entropy
+struct row_stats { double p = 0, nll = 0, entropy = 0; int rank = 0; std::vector<std::pair<int, double>> top; };
+
+static row_stats score_row(const float * logits, int n_vocab, int want, int K) {
+    row_stats r;
+    double mx = -INFINITY;
+    for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
+    double z = 0.0;
+    for (int v = 0; v < n_vocab; ++v) z += std::exp((double) logits[v] - mx);
+    const double lz = std::log(z);
+    double h = 0.0;
+    for (int v = 0; v < n_vocab; ++v) {
+        const double lp = (double) logits[v] - mx - lz;
+        if (lp > -700) h -= std::exp(lp) * lp;
+    }
+    r.entropy = h;
+    if (want >= 0) {
+        const float lw = logits[want];
+        r.nll = -((double) lw - mx - lz);
+        r.p = std::exp(-r.nll);
+        for (int v = 0; v < n_vocab; ++v) if (logits[v] > lw || (logits[v] == lw && v < want)) ++r.rank;
+    }
+    K = std::min(K, n_vocab);
+    std::vector<int> order(n_vocab);
+    for (int v = 0; v < n_vocab; ++v) order[v] = v;
+    std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int x, int y) {
+        return logits[x] != logits[y] ? logits[x] > logits[y] : x < y;
+    });
+    for (int k = 0; k < K; ++k) r.top.push_back({ order[k], std::exp((double) logits[order[k]] - mx - lz) });
+    return r;
+}
+
+static std::string top_json(const llama_vocab * vocab, const row_stats & r) {
+    std::string o = "[";
+    for (size_t k = 0; k < r.top.size(); ++k) {
+        std::string tj = token_json(vocab, r.top[k].first);
+        tj.pop_back();
+        o += (k ? ", " : "") + tj + ", \"p\": " + jnum(r.top[k].second, 6) + "}";
+    }
+    return o + "]";
+}
+
+static std::string cmd_eval(const args_t & a) {
+    if (a.file.empty()) throw probe_error("eval needs --file JOB.json (see the eval section of icecore-probe.cpp)");
+    const std::string job_text = read_file(a.file);
+    jreader jr(job_text);
+    const jval job = jr.value();
+    if (job.k != jval::OBJ) throw probe_error("the eval job is one JSON object");
+    const jval * jtext = job.get("text");
+    const jval * jqs = job.get("questions");
+    const jval * jmax = job.get("max");
+    const int max_new = jmax ? std::max(1, (int) jmax->n) : 48;
+    const jval * jth = job.get("think");
+    const bool think = jth ? jth->b : false;
+    const jval * jtop = job.get("top");
+    const int K = jtop ? std::max(1, std::min(10, (int) jtop->n)) : 3;
+
+    load_backends(a);
+    plan_t plan;
+    make_plan(a, plan);
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
+    const auto t1 = std::chrono::steady_clock::now();
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const std::string arch = meta(model, "general.architecture");
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) a.n_ctx;
+    cp.n_batch = a.n_batch;
+    cp.n_ubatch = a.n_ubatch;
+    cp.n_seq_max = 1;
+    cp.swa_full = false;
+    cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                       : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.no_perf = true;   // no callback: the inspector only reads the final scores, so the engine runs as it always does
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
+    const int n_ctx = (int) llama_n_ctx(ctx);
+    const int n_ubatch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+    auto cleanup = [&]() { llama_batch_free(batch); llama_free(ctx); llama_model_free(model); };
+    llama_memory_t mem = llama_get_memory(ctx);
+
+    // read toks[from..] after a clean memory of toks[0..from); scores kept for every position in `want_out`
+    // (a callback per scored position: row of logits, position)
+    auto read = [&](const std::vector<llama_token> & toks, size_t from, size_t out_from,
+                    const std::function<void(const float *, size_t)> & on_row) {
+        for (size_t i = from; i < toks.size(); i += n_ubatch) {
+            const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+            batch.n_tokens = n;
+            for (int k = 0; k < n; ++k) {
+                batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                batch.logits[k] = i + k >= out_from;
+            }
+            if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading");
+            llama_synchronize(ctx);
+            for (int k = 0; k < n; ++k) if (i + k >= out_from) on_row(llama_get_logits_ith(ctx, k), i + k);
+        }
+    };
+    auto ms_since = [](std::chrono::steady_clock::time_point s) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count();
+    };
+
+    std::string o;
+    try {
+        // ---- 1. perplexity on the fixed text ----
+        std::string ppl_json = "null";
+        if (jtext && jtext->k == jval::STR && !jtext->s.empty()) {
+            auto toks = tokenize(vocab, jtext->s, true, false);   // BOS as the model asks; the text's own words only
+            const size_t all = toks.size();
+            bool cut = false;
+            if ((int) toks.size() > n_ctx) { toks.resize(n_ctx); cut = true; }
+            if (toks.size() < 2) throw probe_error("the text gave fewer than two tokens: nothing to score");
+            llama_memory_clear(mem, true);
+            const bool bos = llama_vocab_get_add_bos(vocab) && toks[0] == llama_vocab_bos(vocab);
+            const size_t first = bos ? 1 : 1;   // with a BOS, the first word of the text is scored after it
+            std::vector<row_stats> rows(toks.size());
+            const auto r0 = std::chrono::steady_clock::now();
+            read(toks, 0, first - 1, [&](const float * lg, size_t pos) {
+                if (pos + 1 < toks.size()) rows[pos + 1] = score_row(lg, n_vocab, toks[pos + 1], K);
+            });
+            const double read_ms = ms_since(r0);
+            double sum = 0.0;
+            int n = 0;
+            std::string items;
+            for (size_t i = 0; i < toks.size(); ++i) {
+                std::string tj = token_json(vocab, toks[i], (int) i);
+                if (i < first) { items += (i ? ", " : "") + tj; continue; }
+                tj.pop_back();
+                const row_stats & r = rows[i];
+                sum += r.nll; ++n;
+                items += (i ? ", " : "") + tj + ", \"p\": " + jnum(r.p, 6) + ", \"nll\": " + jnum(r.nll, 6) +
+                         ", \"rank\": " + std::to_string(r.rank) + ", \"entropy\": " + jnum(r.entropy, 5) +
+                         ", \"top\": " + top_json(vocab, r) + "}";
+            }
+            ppl_json = "{\"tokens_in_text\": " + std::to_string(all) + ", \"cut_to_context\": " + (cut ? "true" : "false") +
+                       ", \"scored\": " + std::to_string(n) + ", \"nll_sum\": " + jnum(sum, 9) +
+                       ", \"nll_mean\": " + jnum(sum / n, 9) + ", \"ppl\": " + jnum(std::exp(sum / n), 9) +
+                       ", \"bos\": " + (bos ? "true" : "false") + ", \"read_ms\": " + jnum(read_ms, 6) +
+                       ", \"how\": \"one pass over the text in pieces of n_ubatch, scores kept at every position; chance = "
+                       "softmax over the whole vocabulary in double at temperature 1; nll = -ln(chance); ppl = "
+                       "exp(nll_sum / scored). The first token is not scored (nothing comes before it).\""
+                       ", \"tokens\": [" + items + "]}";
+        }
+
+        // ---- 2. the question set ----
+        std::string qs_json = "[";
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (jqs && jqs->k == jval::ARR) {
+            for (size_t qi = 0; qi < jqs->a.size(); ++qi) {
+                const jval & q = jqs->a[qi];
+                const jval * jid = q.get("id");
+                const jval * jask = q.get("ask");
+                const jval * jans = q.get("answer");
+                if (!jask || jask->k != jval::STR) throw probe_error("each question needs \"ask\"");
+                const std::string ask = jask->s, ans = jans && jans->k == jval::STR ? jans->s : "";
+                std::string text, how;
+                if (tmpl) {
+                    llama_chat_message msg = { "user", ask.c_str() };
+                    std::vector<char> buf(ask.size() * 2 + 4096);
+                    int n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+                    if (n > (int) buf.size()) {
+                        buf.resize(n + 1);
+                        n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+                    }
+                    if (n >= 0) {
+                        text.assign(buf.data(), n);
+                        how = "llama_chat_apply_template";
+                        if (!think) {   // the same empty think block as live (thinking off)
+                            const auto tt = tokenize(vocab, "<think>", false, true);
+                            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                                text += "<think>\n\n</think>\n\n";
+                                how += " + empty <think></think> (thinking off)";
+                            }
+                        }
+                    }
+                }
+                if (how.empty()) { text = "Question: " + ask + "\nAnswer:"; how = "no chat template llama.cpp knows: plain \"Question: ...\\nAnswer:\""; }
+                const auto ptoks = tokenize(vocab, text, true, true);
+                if ((int) ptoks.size() + max_new + 1 > n_ctx) throw probe_error(fmt("question %zu has %zu tokens; with the answer it does not fit the context of %d", qi + 1, ptoks.size(), n_ctx));
+
+                // a) the model's own answer, greedy
+                const auto q0 = std::chrono::steady_clock::now();
+                llama_memory_clear(mem, true);
+                std::vector<float> last(n_vocab);
+                read(ptoks, 0, ptoks.size() - 1, [&](const float * lg, size_t) { std::copy(lg, lg + n_vocab, last.begin()); });
+                std::string steps, out_text, reason = "max";
+                int pos = (int) ptoks.size();
+                for (int w = 0; ; ++w) {
+                    row_stats r = score_row(last.data(), n_vocab, -1, K);
+                    const llama_token tok = r.top[0].first;   // greedy: the top word (ties: the lower id, as next_top_json)
+                    r.p = r.top[0].second;
+                    const double second = r.top.size() > 1 ? r.top[1].second : 0.0;
+                    std::string tj = token_json(vocab, tok, w);
+                    tj.pop_back();
+                    steps += (w ? ", " : "") + tj + ", \"p\": " + jnum(r.p, 6) + ", \"margin\": " + jnum(r.p - second, 6) +
+                             ", \"entropy\": " + jnum(r.entropy, 5) + ", \"eog\": " + (llama_vocab_is_eog(vocab, tok) ? "true" : "false") +
+                             ", \"top\": " + top_json(vocab, r) + "}";
+                    if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                    if (w >= max_new) { reason = "max"; break; }
+                    out_text += piece_of(vocab, tok, false);
+                    batch.n_tokens = 1;
+                    batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                    if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while writing");
+                    llama_synchronize(ctx);
+                    const float * lg = llama_get_logits_ith(ctx, -1);
+                    std::copy(lg, lg + n_vocab, last.begin());
+                    ++pos;
+                }
+                const double write_ms = ms_since(q0);
+
+                // b) the known answer, scored word by word as if the model had written it (teacher forcing)
+                std::string exp_json = "null";
+                if (!ans.empty()) {
+                    auto full = tokenize(vocab, text + ans, true, true);
+                    std::vector<llama_token> atoks;
+                    std::string split_how;
+                    if (full.size() > ptoks.size() && std::equal(ptoks.begin(), ptoks.end(), full.begin())) {
+                        atoks.assign(full.begin() + ptoks.size(), full.end());
+                        split_how = "the question and the answer tokenized together; the answer's tokens are the ones after the question's";
+                    } else {
+                        atoks = tokenize(vocab, ans, false, false);
+                        full = ptoks;
+                        full.insert(full.end(), atoks.begin(), atoks.end());
+                        split_how = "together they split differently at the seam, so the answer was tokenized on its own";
+                    }
+                    if ((int) full.size() > n_ctx) throw probe_error("the known answer does not fit the context");
+                    llama_memory_clear(mem, true);
+                    std::vector<row_stats> rows(full.size());
+                    read(full, 0, ptoks.size() - 1, [&](const float * lg, size_t p) {
+                        if (p + 1 < full.size()) rows[p + 1] = score_row(lg, n_vocab, full[p + 1], K);
+                    });
+                    double sum = 0.0;
+                    std::string items;
+                    for (size_t i = ptoks.size(); i < full.size(); ++i) {
+                        std::string tj = token_json(vocab, full[i], (int) (i - ptoks.size()));
+                        tj.pop_back();
+                        sum += rows[i].nll;
+                        items += (i > ptoks.size() ? ", " : "") + tj + ", \"p\": " + jnum(rows[i].p, 6) + ", \"rank\": " +
+                                 std::to_string(rows[i].rank) + ", \"top\": " + top_json(vocab, rows[i]) + "}";
+                    }
+                    exp_json = "{\"text\": " + json_str(ans) + ", \"nll_sum\": " + jnum(sum, 9) + ", \"p_all\": " +
+                               jnum(std::exp(-sum), 6) + ", \"split_how\": " + json_str(split_how) + ", \"tokens\": [" + items + "]}";
+                }
+                qs_json += std::string(qi ? ",\n  " : "\n  ") + "{\"id\": " + json_str(jid && jid->k == jval::STR ? jid->s : std::to_string(qi + 1)) +
+                           ", \"ask\": " + json_str(ask) + ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " +
+                           std::to_string(ptoks.size()) + ", \"answer\": " + json_str(out_text) +
+                           (utf8_valid(out_text) ? "" : ", \"answer_hex\": \"" + hex(out_text) + "\"") +
+                           ", \"reason\": " + json_str(reason) + ", \"write_ms\": " + jnum(write_ms, 6) +
+                           ", \"steps\": [" + steps + "], \"known\": " + exp_json + "}";
+            }
+        }
+        qs_json += "]";
+
+        char desc[256] = { 0 };
+        llama_model_desc(model, desc, sizeof(desc));
+        o = "{\"ok\": true, \"command\": \"eval\", \"probe\": " + probe_json() + ",\n \"model\": {\"path\": " + json_str(a.model) +
+            ", \"arch\": " + json_str(arch) + ", \"desc\": " + json_str(desc) + ", \"n_vocab\": " + std::to_string(n_vocab) +
+            ", \"n_params\": " + std::to_string(llama_model_n_params(model)) + ", \"size_bytes\": " +
+            std::to_string(llama_model_size(model)) + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) +
+            ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) +
+            ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) +
+            ", \"flash_attn\": \"" + a.fa + "\", \"max\": " + std::to_string(max_new) + ", \"think\": " + (think ? "true" : "false") +
+            ", \"top\": " + std::to_string(K) + ", \"sampler\": \"greedy (the top word every time)\"}, \"load_ms\": " +
+            jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + ",\n \"perplexity\": " + ppl_json +
+            ",\n \"questions\": " + qs_json + "}\n";
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+    cleanup();
+    return o;
+}
+
 // ------------------------------------------------------------------ weights
 
 static std::string cmd_weights(const args_t & a) {
@@ -2274,7 +2567,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"eval\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -2293,7 +2586,8 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "check") o = cmd_check(a);
         else if (a.cmd == "devices") o = cmd_devices(a);
         else if (a.cmd == "chat") o = cmd_chat(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, weights, check or devices");
+        else if (a.cmd == "eval") o = cmd_eval(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, eval, weights, check or devices");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);

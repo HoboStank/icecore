@@ -7,7 +7,7 @@
 
 const TK = { el: null, text: null, special: true, res: null, busy: false, err: "", hover: -1 };
 const TK_SRC = {
-  cmd: "probe/icecore-probe.cpp:608 (cmd_tokenize: llama_tokenize with the model's vocabulary, llama-tokenize's defaults)",
+  cmd: "probe/icecore-probe.cpp:611 (cmd_tokenize: llama_tokenize with the model's vocabulary, llama-tokenize's defaults)",
   check: "probe/check_tokenize.py (the probe's cut checked id for id against llama-tokenize)",
   route: "helper/icecore/api.py:288-294 (POST /api/tokenize)",
 };

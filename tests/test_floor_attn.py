@@ -28,13 +28,13 @@ def test_in_build_order_and_registered():
 
 
 def test_cited_lines_say_what_the_room_says():
-    assert lines("probe/icecore-probe.cpp", 1581, 1581).startswith("static void attn_request(")
-    assert lines("probe/icecore-probe.cpp", 1487, 1487).startswith("static bool attn_cb(")
-    assert lines("probe/icecore-probe.cpp", 1537, 1537) == "}"
-    assert lines("probe/icecore-probe.cpp", 1661, 1661) == "}"
-    assert "LLAMA_FLASH_ATTN_TYPE_DISABLED" in lines("probe/icecore-probe.cpp", 1603, 1603)
-    assert "cp.swa_full = true" in lines("probe/icecore-probe.cpp", 1602, 1602)
-    assert "ATTN_MAX_TOKENS = 512" in lines("probe/icecore-probe.cpp", 1467, 1467)
+    assert lines("probe/icecore-probe.cpp", 1584, 1584).startswith("static void attn_request(")
+    assert lines("probe/icecore-probe.cpp", 1490, 1490).startswith("static bool attn_cb(")
+    assert lines("probe/icecore-probe.cpp", 1540, 1540) == "}"
+    assert lines("probe/icecore-probe.cpp", 1664, 1664) == "}"
+    assert "LLAMA_FLASH_ATTN_TYPE_DISABLED" in lines("probe/icecore-probe.cpp", 1606, 1606)
+    assert "cp.swa_full = true" in lines("probe/icecore-probe.cpp", 1605, 1605)
+    assert "ATTN_MAX_TOKENS = 512" in lines("probe/icecore-probe.cpp", 1470, 1470)
     assert "def attn(" in lines("helper/icecore/live.py", 299, 299)
     assert '"/api/live/attn"' in lines("helper/icecore/api.py", 241, 241)
 
