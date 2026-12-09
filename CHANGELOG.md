@@ -9,6 +9,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 1, the warehouse** (the model file), its own room in the building. The whole file drawn front to back: the
+  header (the label shelf) and every table where its offset puts it, coloured by how it is packed. Click a table for its
+  label (name, shape, storage type, bits per number, where it starts) and jump to one real block of it in "How it's
+  stored"; click a storage type to find its tables. Read from the file's header; no model has to be loaded.
 - **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
   own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
   memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.

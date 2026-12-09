@@ -853,3 +853,39 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
 .dt-need { max-width: 720px; }
 #info .dt-chain { padding: 6px 10px; margin: 4px 0; }
 @media (max-width: 1280px) { .dt-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- floor 1, the warehouse (floor_file.js) ---- */
+.fi-room h1 { margin-bottom: 2px; }
+.fi-room .card { margin: 0 0 12px; padding: 12px 14px; }
+.fi-h { font-family: var(--display); font-size: 12.5px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--ink); margin: 0 0 8px; }
+.fi-h .dim { text-transform: none; letter-spacing: 0; font-family: inherit; margin-left: 6px; }
+.fi-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .fi-grid { grid-template-columns: minmax(0, 1fr); } }
+.fi-map svg { width: 100%; height: 300px; display: block; cursor: pointer; }
+.fi-map rect { stroke: var(--bg); stroke-width: .4; transition: opacity .15s; }
+.fi-map rect:hover { opacity: .75; }
+.fi-map rect.fi-dim { opacity: .14; }
+.fi-map rect.fi-sel { stroke: #fff; stroke-width: 1.6; }
+.fi-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--dim); margin-top: 4px; }
+.fi-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 11.5px; color: var(--dim); margin-top: 8px; }
+.fi-key i, .fi-tab i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.fi-head { fill: var(--gold); background: var(--gold); }
+.fi-c0 { fill: var(--f2); background: var(--f2); } .fi-c1 { fill: var(--f5); background: var(--f5); }
+.fi-c2 { fill: var(--f8); background: var(--f8); } .fi-c3 { fill: var(--f10); background: var(--f10); }
+.fi-c4 { fill: var(--f3); background: var(--f3); } .fi-c5 { fill: var(--f6); background: var(--f6); }
+.fi-c6 { fill: var(--f9); background: var(--f9); } .fi-c7 { fill: var(--faint); background: var(--faint); }
+.fi-name code { font-size: 14px; color: var(--ink); word-break: break-all; }
+.fi-facts { margin: 8px 0; font-size: 12.5px; }
+.fi-facts td:first-child { color: var(--dim); padding-right: 12px; white-space: nowrap; }
+.fi-btns { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.fi-tab { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.fi-tab th { text-align: left; font-weight: normal; color: var(--dim); font-size: 11.5px; padding: 2px 6px; }
+.fi-tab td { padding: 4px 6px; border-bottom: 1px solid rgba(36,68,90,.5); }
+.fi-trow { cursor: pointer; } .fi-trow:hover, .fi-trow.on { background: var(--bg2); }
+.fi-bar { height: 8px; background: var(--bg2); border-radius: 4px; overflow: hidden; min-width: 80px; }
+.fi-bar b { display: block; height: 100%; }
+.fi-unpacked { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0 6px; }
+.fi-unpacked div { background: var(--bg2); border-radius: 8px; padding: 8px 10px; }
+.fi-unpacked b { display: block; font-size: 20px; font-family: var(--display); color: var(--ink); }
+.fi-unpacked span { font-size: 11.5px; color: var(--dim); }
+.fi-small { font-size: 12px; line-height: 1.45; }
