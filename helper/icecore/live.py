@@ -33,6 +33,7 @@ SPEED_TOKENS = 64
 MIN_SPEED_TOKENS = 16         # fewer written tokens than this: the speed is not given (too short to mean much)
 KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; older ones are read from disk
 TERMINAL = ("done", "error")
+ATTN_TIMEOUT = 120
 
 # llama-fit-params' arguments that Live understands, and the probe's name for each
 _FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
@@ -294,6 +295,44 @@ class Session:
             self.phase = "writing"
             self._send(run)
         return {"answer": aid, "meta": meta}
+
+    def attn(self, body, timeout=ATTN_TIMEOUT):
+        """The look-back table: one word's share of attention to every word before it, in every attention layer and
+        head (probe request `attn`, see probe/icecore-probe.cpp attn_request). It runs on a second, small context with
+        flash attention off; Live's own context and memory are not touched. Waits for the answer; nothing is kept on disk."""
+        d = {"think": bool(body.get("think", False)), "word": int(body.get("word", -1))}
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        else:
+            raise LiveError("the look-back table needs messages or a prompt")
+        run = _Run("attn", {"attn": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            probe_info = (self.ready or {}).get("probe") or {}
+            if "attn" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the look-back table; rebuild icecore-probe"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the look-back table took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the look-back table failed")
+        attn = next((e for e in events if e.get("event") == "attn"), None)
+        if attn is None:
+            raise LiveError("the engine sent no look-back table")
+        return {"attn": attn, "done": last, "model": dict(self.model or {}), "probe": probe_info}
 
     def follow(self, aid, start=0, wait=15.0):
         """Yield (index, event) from `start` as the events arrive, None every `wait` seconds while there are none,

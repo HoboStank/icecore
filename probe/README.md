@@ -60,6 +60,39 @@ When llama.cpp itself gives up (ggml's `GGML_ABORT`, for example on a CUDA error
 `memory`; `other`), `"why"` (a few plain words) and `"engine_error"` (llama.cpp's own words). In `live` it is the last
 event: `{"event": "error", "fatal": true, ...}`.
 
+### `chat -m MODEL --file REQUEST.json`
+The chat template at work (floor 3's room). REQUEST is `{"messages": [{"role", "content"}...]}`. Only the vocabulary
+is loaded, not the weights. The messages are rendered twice, thinking on and off, by the same steps as a Live request:
+`llama_chat_apply_template` with the file's template, then the empty think block for thinking off when `<think>` is one
+special token. Each render is cut into tokens as Live does. It also lists every built-in llama.cpp template that gives
+exactly the same text: llama.cpp recognises the file's template and writes the envelope with its own built-in copy, so
+it does not run the file's Jinja text.
+
+    {"ok", "command": "chat", "probe", "model", "arch", "n_vocab", "add_bos", "think_token", "template_chars",
+     "builtin_same": [name...], "same_as",
+     "renders": [{"think": true|false, "text", "how", "n_tokens", "tokens": [{"id", "piece", ("piece_hex"), "attr"}]}]}
+
+`attr` is `control`, `user_defined`, `byte`, `unknown` or `normal`. The helper serves it as `POST /api/chat` and adds
+`file_template`, the file's own template text.
+
+### `eval -m MODEL --file JOB.json [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [-fa auto]`
+Floor 11, the inspector. JOB is `{"text": str, "questions": [{"id", "ask", "answer"}], "max": 48, "think": false, "top": 3}`.
+It does two things:
+- **Perplexity**: the text is read once, and each word's chance comes from the full softmax at temperature 1.
+  Surprise is `-ln(chance)`, and perplexity is `exp(mean surprise)`. The first token is not scored.
+- **Questions**: each one goes through the model's own chat template (thinking off, as in Live) and is answered
+  greedily. Its known answer is also scored word by word (teacher forcing).
+
+Grading is done by the helper (`POST /api/eval`), and the page says how.
+
+    {"ok", "command": "eval", "probe", "model": {"path", "arch", "desc", "n_vocab", "n_params", "size_bytes"},
+     "settings": {..., "max", "think", "top", "sampler"}, "load_ms",
+     "perplexity": null | {"tokens_in_text", "cut_to_context", "scored", "nll_sum", "nll_mean", "ppl", "bos", "read_ms",
+                           "how", "tokens": [{"i", "id", "piece", ("p", "nll", "rank", "entropy", "top")}]},
+     "questions": [{"id", "ask", "prompt_how", "prompt_tokens", "answer", "reason", "write_ms",
+                    "steps": [{"i", "id", "piece", "p", "margin", "entropy", "eog", "top"}],
+                    "known": null | {"text", "nll_sum", "p_all", "split_how", "tokens": [...]}}]}
+
 ### `tokenize -m MODEL (-p TEXT | --file FILE)`
 The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when the model's `add_bos` flag asks for
 it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,
@@ -72,10 +105,13 @@ tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `p
   the card, and Live passes it on unchanged. Places are the names of this build's memory types (`CPU`, `CUDA0`, ...).
 - `--n-cpu-moe N`: the expert tables of the first N layers stay in normal memory. It becomes the same kind of list.
 - `weights_on` in the answer (`trace`) and in the `ready` event (`live`) says where the tables really are, read from the
-  loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass):
+  loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass).
+  `tables` names every one of those tables under its place (a word table that is also the output table can be under two
+  places). Floor 2 of the building (`web/src/floor_placement.js`) draws each table there. Probes before it send no `tables`:
 
       {"places": [{"name": "CUDA0", "system_memory": false, "tensors", "layer_tensors", "bytes"},
                   {"name": "CPU_Mapped", ...}],
+       "tables": {"CUDA0": ["blk.0.attn_q.weight", ...], "CPU_Mapped": ["token_embd.weight", ...]},
        "plan": null | {"tensors": {"CPU_Mapped": ["blk.0.ffn_down_exps.weight", ...]}, "not_as_planned": []}}
 
   A plan's `CPU` means normal memory; llama.cpp picks the kind (`CPU_Mapped`, `CPU_REPACK`). `not_as_planned` lists
@@ -171,7 +207,7 @@ Events:
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
     {"event": "done", "reason", "watched", "text", "prompt_how", "prompt_tokens", "reused_tokens",
-     "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
+     "memory": {"pos_min", "pos_max", "n_ctx", "state_bytes"}, "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
 
 - `experts` / `weights`: one list per layer, as in `trace` (`null` for a dense layer, and for the last layer of a
@@ -179,6 +215,9 @@ Events:
 - The prompt is read in pieces of n_ubatch with scores for the last token only, then each new token is one decode,
   like llama-server. The memory of the tokens a request shares with the last one is kept (`reused_tokens`), except
   for models whose memory cannot be rolled back.
+- `memory`: the notepad (KV cache and any running memory) after the answer. `pos_min` and `pos_max` are
+  `llama_memory_seq_pos_min/max` of sequence 0 (-1 when empty), `state_bytes` is `llama_state_seq_get_size(ctx, 0)`:
+  what llama.cpp would write to save this sequence (its notes, any running memory, and a little bookkeeping).
 - `--observe` defaults to `router` here. `out` (layer output sizes) costs a lot when reading a long prompt (below).
 - `decode_ms` is `llama_decode` plus synchronize only; `wall_ms` also counts scoring the next words, sampling and
   sending the lines.
@@ -196,6 +235,24 @@ Writing speeds are the mean of a 256-token and a 210-token (132 for 0.6B) answer
 the same answers, token for token, on all six requests. Watching the routers halves writing on the MoE model
 because the callback splits the graph at every layer's router (48 stops per token); a dense model has no routers
 to stop at.
+
+#### The look-back table: `{"attn": {"messages": [...] | "prompt": str, "think": false, "word": -1}}`
+
+One word's attention to every word before it, in every attention layer and every head (floor 5's room). `word` is a
+token index; a negative one counts from the end, and it must be one of the first 512 tokens. The probe runs the text once
+on a second, small context with flash attention off, since flash attention fuses the step and leaves no node to read.
+It also sets `swa_full` so that cell i is token i in every layer. It reads the word's row of each `kq_soft_max-<layer>`
+node, every head, through the eval callback. Live's own context and memory are not touched.
+
+    {"event": "attn", "word", "prompt_tokens", "tokens": [{"i", "id", "piece"}...], "n_layer", "layers_seen",
+     "layers": [{"il", "seen", "n_head", "n_kv", "visible", "first_visible", "mask_type", "outside", "sum_min",
+                 "sum_max", "ran_on", "heads": [[share per earlier token]...]}...], "decode_ms", "attn_ms", ...}
+    {"event": "done", "reason": "attn", ...}
+
+- `visible` / `first_visible`: the cells the word's mask row leaves open (fewer than the word's position in a window layer).
+- `outside`: the most any head gave to cells after the word. The mask makes it zero; it is sent so a page can check that.
+- `sum_min` / `sum_max`: each head's row sum. It is 1, unless the model keeps an attention sink.
+- The ready event's `probe.features` lists `attn`; the helper (`POST /api/live/attn`) checks it first.
 
 ### `roads [--type q4_K] [--mib 512]`
 The memory roads (floor 0). No model is loaded. On each device a table of `--type` (the open model's biggest

@@ -9,10 +9,10 @@
 
 const MC = { el: null, busy: false, err: "", res: null, timer: null };
 const MC_SRC = {
-  roads: "probe/icecore-probe.cpp:1995-2123 (road_read and cmd_roads: one table times one column, timed with ggml_backend_graph_compute; the link with ggml_backend_tensor_set/get)",
-  threads: "probe/icecore-probe.cpp:1507 (Live sets n_threads only when given --threads) and helper/icecore/live.py (Live never passes --threads), so llama.cpp's default applies: llama_context_default_params().n_threads, read at probe/icecore-probe.cpp:2086",
-  tablesOn: "probe/icecore-probe.cpp:970 (tables_on in Live's ready event: every table the graph used, by place)",
-  route: "helper/icecore/api.py:272-282 (POST /api/roads)",
+  roads: "probe/icecore-probe.cpp:2509-2637 (road_read and cmd_roads: one table times one column, timed with ggml_backend_graph_compute; the link with ggml_backend_tensor_set/get)",
+  threads: "probe/icecore-probe.cpp:1720 (Live sets n_threads only when given --threads) and helper/icecore/live.py (Live never passes --threads), so llama.cpp's default applies: llama_context_default_params().n_threads, read at probe/icecore-probe.cpp:2600",
+  tablesOn: "probe/icecore-probe.cpp:980 (tables_on in Live's ready event: every table the graph used, by place)",
+  route: "helper/icecore/api.py:323-333 (POST /api/roads)",
 };
 const mcGB = (v, how) => ms(v.toFixed(v >= 100 ? 0 : 1) + " GB/s", how);
 
