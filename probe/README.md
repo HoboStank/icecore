@@ -342,6 +342,19 @@ sm_121a only. For sm_75 (Turing), sm_80 and sm_90 they hold PTX 9.5, which a dri
 provided PTX was compiled with an unsupported toolchain"). Older cards have nothing. Read with `cuobjdump --list-elf` and
 `--list-ptx`; Windows and Linux are the same.
 
+### `lora -m MODEL --file JOB.json [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [-fa auto]`
+Floor 10, the renovation. JOB is `{"lora": "/path/adapter.gguf", "prompt": str, "scales": [0, 1], "max": 40, "top": 5}`.
+The adapter is loaded once with `llama_adapter_lora_init`; before each run `llama_set_adapters_lora` sets its scale
+(scale 0 takes it off the context, so that run is the base model exactly). Scale 0 always runs, even if not asked.
+- **Answers**: at each scale the prompt (as given, with the start token the model asks for) is answered greedily.
+- **The same words**: every scale reads the base model's answer in one pass and scores each of its words.
+
+    {"ok", "command": "lora", "probe", "model": {"path", "desc", "n_vocab"},
+     "adapter": {"path", "load_ms", "meta": {key: value as text}}, "settings": {..., "max", "top", "sampler", "how"},
+     "load_ms", "prompt": [{"i", "id", "piece"}],
+     "runs": [{"scale", "text", "reason", "ms", "steps": [{"i", "id", "piece", "p", "entropy", "top"}]}],
+     "same_words": null | [{"scale", "words": [{"i", "id", "piece", "p", "rank", "top"}]}]}
+
 ## Checks
 - `probe/check_tokenize.py`: 15 varied sentences against `llama-tokenize` (M1-4): 30 of 30 on a BPE model
   (Qwen4) and a SentencePiece model (Gemma 3), and 30 of 30 on llama.cpp's own vocab files (qwen2, llama-spm).

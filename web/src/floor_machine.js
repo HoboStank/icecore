@@ -9,8 +9,8 @@
 
 const MC = { el: null, busy: false, err: "", res: null, timer: null };
 const MC_SRC = {
-  roads: "probe/icecore-probe.cpp:2985-3113 (road_read and cmd_roads: one table times one column, timed with ggml_backend_graph_compute; the link with ggml_backend_tensor_set/get)",
-  threads: "probe/icecore-probe.cpp:1903 (Live sets n_threads only when given --threads) and helper/icecore/live.py (Live never passes --threads), so llama.cpp's default applies: llama_context_default_params().n_threads, read at probe/icecore-probe.cpp:3076",
+  roads: "probe/icecore-probe.cpp:3168-3296 (road_read and cmd_roads: one table times one column, timed with ggml_backend_graph_compute; the link with ggml_backend_tensor_set/get)",
+  threads: "probe/icecore-probe.cpp:1903 (Live sets n_threads only when given --threads) and helper/icecore/live.py (Live never passes --threads), so llama.cpp's default applies: llama_context_default_params().n_threads, read at probe/icecore-probe.cpp:3259",
   tablesOn: "probe/icecore-probe.cpp:981 (tables_on in Live's ready event: every table the graph used, by place)",
   route: "helper/icecore/api.py:337-347 (POST /api/roads)",
 };

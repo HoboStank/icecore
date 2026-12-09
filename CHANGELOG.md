@@ -9,6 +9,12 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 10, the renovation** (LoRA), its own room in the building. Pick an adapter, and the base model and the
+  adapter at half and full strength each carry on the same words, side by side, with where each one leaves the base
+  model's path. The base model's answer is also scored at every strength, word by word (click a word for each
+  strength's top choices). The adapter's wallpaper is shown too: which tables it covers, its rank, and how many
+  numbers it adds. Run by the probe's new `lora` command, with llama.cpp's own adapter loading. If an adapter was found
+  next to another model, the room says so and offers to open that model.
 - **Floor 1, the warehouse** (the model file), its own room in the building. The whole file drawn front to back: the
   header (the label shelf) and every table where its offset puts it, coloured by how it is packed. Click a table for its
   label (name, shape, storage type, bits per number, where it starts) and jump to one real block of it in "How it's

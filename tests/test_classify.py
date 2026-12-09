@@ -153,5 +153,8 @@ def test_test_models_are_models():
     if not files:
         pytest.skip(f"no test models in {MODELS}")
     for f in files:
-        c = classify(read_gguf(f, load_big_arrays=False))
-        assert c["kind"] == "model", (f, c["why"])
+        g = read_gguf(f, load_big_arrays=False)
+        c = classify(g)
+        # the floor 10 test pair includes a LoRA adapter (general.type "adapter"): it must be seen as one
+        want = "lora" if g.kv.get("general.type") == "adapter" else "model"
+        assert c["kind"] == want, (f, c["why"])

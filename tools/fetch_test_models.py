@@ -21,6 +21,9 @@ TEST_MODELS = {
     "qwen3moe": ("Qwen/Qwen3-30B-A3B-GGUF", "Qwen3-30B-A3B-Q4_K_M.gguf", "qwen3moe"),
     "gemma3": ("ggml-org/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf", "gemma3"),
     "phi3": ("microsoft/Phi-3-mini-4k-instruct-gguf", "Phi-3-mini-4k-instruct-q4.gguf", "phi3"),
+    # floor 10: a tiny base model and a LoRA adapter made for it (llama.cpp's own LoRA tests use this pair)
+    "stories": ("ggml-org/stories15M_MOE", "stories15M_MOE-F16.gguf", "llama"),
+    "stories-lora": ("ggml-org/stories15M_MOE", "moe_shakespeare15M.gguf", "llama (LoRA adapter)"),
 }
 
 
