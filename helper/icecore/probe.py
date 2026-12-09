@@ -155,6 +155,19 @@ def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_specia
     return run(["tokenize", "-m", model, "-p", text] + extra, home=home)
 
 
+def chat(model, messages, home=None):
+    """The chat template at work: the messages rendered as a Live request renders them (thinking on and off), each cut
+    into tokens, and which of llama.cpp's built-in templates give the same text (icecore-probe `chat`)."""
+    msgs = [{"role": str(m["role"]), "content": str(m["content"])} for m in messages]
+    if not msgs:
+        raise ProbeError("chat needs at least one message")
+    with tempfile.TemporaryDirectory(prefix="icecore-chat-") as td:
+        path = os.path.join(td, "request.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"messages": msgs}, f, ensure_ascii=False)
+        return run(["chat", "-m", model, "--file", path], home=home)
+
+
 def trace(model, prompt, home=None, ngl=99, top=10, chat=False, ctx=2048, batch=512, ubatch=512, flash_attn="auto",
           n_cpu_moe=0, override_tensor="", threads=0, split="server", all_outputs=False, check=True, timeout=1800):
     """One prompt through the model: tokens, per-layer router picks and output sizes, top-K next words.

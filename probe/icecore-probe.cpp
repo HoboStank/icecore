@@ -2159,6 +2159,107 @@ static std::string cmd_devices(const args_t & a) {
     return "{\"ok\": true, \"command\": \"devices\", \"probe\": " + probe_json() + ", \"devices\": " + devices_json() + "}\n";
 }
 
+// ------------------------------------------------------------------ chat
+
+//   icecore-probe chat -m MODEL --file REQUEST.json
+// REQUEST: {"messages": [{"role": "user", "content": "..."}, ...]}. Loads the vocabulary only (no weights), then
+// renders the messages twice, thinking on and thinking off, with the same steps as a Live request (cmd_live: the
+// model's template through llama_chat_apply_template, then the empty think block when thinking is off), and cuts each
+// render into tokens as Live does (add special tokens, parse special tokens). It also names every built-in llama.cpp
+// template that gives the same text, so a page can say which one llama.cpp matched to the file's own template.
+
+static std::string chat_render(const char * tmpl, const std::vector<llama_chat_message> & cm, size_t total) {
+    std::vector<char> buf(total * 2 + 4096);
+    int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+    if (n > (int) buf.size()) {
+        buf.resize(n + 1);
+        n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+    }
+    if (n < 0) return std::string("\x01");   // llama.cpp does not know this template
+    return std::string(buf.data(), n);
+}
+
+static std::string attr_name(const llama_vocab * vocab, llama_token id) {
+    const auto at = llama_vocab_get_attr(vocab, id);
+    if (at & LLAMA_TOKEN_ATTR_CONTROL) return "control";
+    if (at & LLAMA_TOKEN_ATTR_USER_DEFINED) return "user_defined";
+    if (at & LLAMA_TOKEN_ATTR_BYTE) return "byte";
+    if (at & LLAMA_TOKEN_ATTR_UNKNOWN) return "unknown";
+    return "normal";
+}
+
+static std::string cmd_chat(const args_t & a) {
+    if (a.file.empty()) throw probe_error("chat needs --file REQUEST.json");
+    const std::string src = read_file(a.file);
+    jreader jr(src);
+    const jval req = jr.value();
+    const jval * msgs = req.get("messages");
+    if (!msgs || msgs->k != jval::ARR || msgs->a.empty()) throw probe_error("chat needs \"messages\": a list of {role, content}");
+    load_backends(a);
+    llama_model * model = load_model(a, true, 0);
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const char * tmpl = llama_model_chat_template(model, nullptr);
+    if (!tmpl) {
+        llama_model_free(model);
+        throw probe_error("the model file has no chat template (tokenizer.chat_template)");
+    }
+    std::vector<std::string> roles, contents;
+    for (auto & m : msgs->a) {
+        const jval * r = m.get("role");
+        const jval * c = m.get("content");
+        if (!r || !c) { llama_model_free(model); throw probe_error("each message needs role and content"); }
+        roles.push_back(r->s);
+        contents.push_back(c->s);
+    }
+    std::vector<llama_chat_message> cm;
+    size_t total = 0;
+    for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+    const std::string base = chat_render(tmpl, cm, total);
+    if (base == "\x01") {
+        llama_model_free(model);
+        throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+    }
+    // which built-in templates give the same text (llama_chat_apply_template takes a name as well as a template)
+    std::vector<const char *> names(256);
+    const int32_t nn = llama_chat_builtin_templates(names.data(), names.size());
+    std::string same;
+    for (int32_t k = 0; k < nn && k < (int32_t) names.size(); ++k) {
+        if (chat_render(names[k], cm, total) == base) same += std::string(same.empty() ? "" : ", ") + json_str(names[k]);
+    }
+    // thinking off: the same rule as Live (cmd_live), the empty think block when <think> is one special token
+    const auto tt = tokenize(vocab, "<think>", false, true);
+    const bool think_tok = tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED));
+    std::string renders;
+    for (int think = 1; think >= 0; --think) {
+        std::string text = base, how = "llama_chat_apply_template";
+        if (!think && think_tok) {
+            text += "<think>\n\n</think>\n\n";
+            how += " + empty <think></think> (thinking off)";
+        }
+        const auto toks = tokenize(vocab, text, true, true);
+        std::string tl;
+        for (size_t i = 0; i < toks.size(); ++i) {
+            std::string tj = token_json(vocab, toks[i]);
+            tj.pop_back();
+            tl += (i ? ", " : "") + tj + ", \"attr\": " + json_str(attr_name(vocab, toks[i])) + "}";
+        }
+        renders += std::string(renders.empty() ? "" : ",\n  ") + "{\"think\": " + (think ? "true" : "false") +
+                   ", \"text\": " + json_str(text) + ", \"how\": " + json_str(how) + ", \"n_tokens\": " +
+                   std::to_string(toks.size()) + ", \"tokens\": [" + tl + "]}";
+    }
+    std::string o = "{\"ok\": true, \"command\": \"chat\", \"probe\": " + probe_json() + ",\n \"model\": " +
+                    json_str(a.model) + ", \"arch\": " + json_str(meta(model, "general.architecture")) +
+                    ", \"n_vocab\": " + std::to_string(llama_vocab_n_tokens(vocab)) +
+                    ", \"add_bos\": " + (llama_vocab_get_add_bos(vocab) ? "true" : "false") +
+                    ", \"think_token\": " + (think_tok ? "true" : "false") +
+                    ",\n \"template_chars\": " + std::to_string(strlen(tmpl)) + ", \"builtin_same\": [" + same + "]" +
+                    ",\n \"same_as\": \"a Live request with messages (cmd_live): llama_chat_apply_template, the empty think "
+                    "block for thinking off, tokenize with add_special and parse_special\",\n \"renders\": [\n  " +
+                    renders + "]}\n";
+    llama_model_free(model);
+    return o;
+}
+
 // ------------------------------------------------------------------ main
 
 int main(int argc, char ** argv) {
@@ -2173,7 +2274,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -2191,7 +2292,8 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "weights") o = cmd_weights(a);
         else if (a.cmd == "check") o = cmd_check(a);
         else if (a.cmd == "devices") o = cmd_devices(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights, check or devices");
+        else if (a.cmd == "chat") o = cmd_chat(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, weights, check or devices");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);
