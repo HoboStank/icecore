@@ -268,6 +268,24 @@ def register(app):
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
 
+    # ---- the envelope and the bricks (floors 3 and 4): the vocabulary only, no weights are loaded ----
+    def chat(q, b):
+        p = path_of(b)
+        msgs = b.get("messages") or [{"role": "user", "content": str(b.get("text", ""))}]
+        r = probe.chat(p, msgs, home=home)
+        t = gf_of(b).kv.get("tokenizer.chat_template")
+        r["file_template"] = t if isinstance(t, str) else None   # the file's own text, to show next to what llama.cpp used
+        return r
+    app.route("POST", "/api/chat", chat)
+
+    def tokenize(q, b):
+        p = path_of(b)
+        texts = [str(t) for t in (b.get("texts") or [])][:8]
+        if texts:
+            return probe.tokenize(p, texts=texts, home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+        return probe.tokenize(p, text=str(b.get("text", "")), home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+    app.route("POST", "/api/tokenize", tokenize)
+
     # ---- your project ----
     def compare(q, b):
         pa, pb = path_of({"id": b["a"]}), path_of({"id": b["b"]})
