@@ -155,6 +155,19 @@ def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_specia
     return run(["tokenize", "-m", model, "-p", text] + extra, home=home)
 
 
+def chat(model, messages, home=None):
+    """The chat template at work: the messages rendered as a Live request renders them (thinking on and off), each cut
+    into tokens, and which of llama.cpp's built-in templates give the same text (icecore-probe `chat`)."""
+    msgs = [{"role": str(m["role"]), "content": str(m["content"])} for m in messages]
+    if not msgs:
+        raise ProbeError("chat needs at least one message")
+    with tempfile.TemporaryDirectory(prefix="icecore-chat-") as td:
+        path = os.path.join(td, "request.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"messages": msgs}, f, ensure_ascii=False)
+        return run(["chat", "-m", model, "--file", path], home=home)
+
+
 def eval_run(model, job, home=None, ngl=99, ctx=4096, n_cpu_moe=0, override_tensor="", flash_attn="auto", timeout=1800):
     """Floor 11, the inspector (icecore-probe `eval`): perplexity on job["text"], and job["questions"] answered greedily
     with each known answer scored word by word. The job goes through a file, byte for byte."""

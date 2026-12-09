@@ -9,6 +9,22 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
+  own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
+  memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.
+- **Floor 5, looking back** (attention), its own room in the building. Pick any word of the prompt and see how much
+  of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
+  on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
+  pointed out.
+- **Floor 2, the desk and the cellar** (loading and placement), its own room in the building. Every table of the
+  model, layer by layer, coloured by where llama.cpp really put it once Live loaded it (the probe's `weights_on` now
+  names every table under its place), how full each card is, and how much of one word's reading has to come from
+  normal memory.
+- **Floor 3, the envelope** (the chat template) and **floor 4, numbered bricks** (the tokenizer), each its own room in
+  the building. Floor 3: what you typed next to what the model really reads, thinking on and off, the marker tokens,
+  and which of llama.cpp's built-in templates wrote it (llama.cpp doesn't run the file's own template text; the room
+  shows that text too). Floor 4: your text cut into bricks with their numbers, and the same word written a few ways,
+  each cut by llama.cpp. New: icecore-probe `chat`, and `POST /api/chat` and `POST /api/tokenize` in the helper.
 - **Floor 11, the inspector** (evals), its own room in the building. How surprised the model is by a fixed paragraph,
   word by word (perplexity, with each word's chance and what it expected instead), and a short question set with
   known answers, answered greedily and graded. Run the same list on two files side by side, such as a quant against

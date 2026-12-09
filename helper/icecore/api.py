@@ -233,6 +233,13 @@ def register(app):
             return 409, {"error": str(e), "state": live_engine.state()}
     app.route("POST", "/api/live/ask", live_ask)
 
+    def live_attn(q, b):
+        try:
+            return live_engine.attn(b)
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/attn", live_attn)
+
     def live_stream(q, headers):
         aid = q.get("answer")
         if not live_engine.exists(aid):
@@ -267,6 +274,24 @@ def register(app):
                 return probe.trace(p, prompt, home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")), **where)
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
+
+    # ---- the envelope and the bricks (floors 3 and 4): the vocabulary only, no weights are loaded ----
+    def chat(q, b):
+        p = path_of(b)
+        msgs = b.get("messages") or [{"role": "user", "content": str(b.get("text", ""))}]
+        r = probe.chat(p, msgs, home=home)
+        t = gf_of(b).kv.get("tokenizer.chat_template")
+        r["file_template"] = t if isinstance(t, str) else None   # the file's own text, to show next to what llama.cpp used
+        return r
+    app.route("POST", "/api/chat", chat)
+
+    def tokenize(q, b):
+        p = path_of(b)
+        texts = [str(t) for t in (b.get("texts") or [])][:8]
+        if texts:
+            return probe.tokenize(p, texts=texts, home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+        return probe.tokenize(p, text=str(b.get("text", "")), home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+    app.route("POST", "/api/tokenize", tokenize)
 
     # ---- the inspector (floor 11): the same fixed text and question set on one or two files ----
     def eval_job(q, b):

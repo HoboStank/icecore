@@ -25,11 +25,11 @@ def test_in_build_order_and_registered():
 
 
 def test_cited_lines_say_what_the_room_says():
-    assert lines("probe/icecore-probe.cpp", 1815, 1815).startswith("static std::string cmd_eval(")
-    assert lines("probe/icecore-probe.cpp", 2048, 2048) == "}"
-    assert lines("helper/icecore/probe.py", 173, 173).startswith("def grade(")
-    assert lines("helper/icecore/api.py", 272, 272).strip().startswith("def eval_job(")
-    assert '"/api/eval"' in lines("helper/icecore/api.py", 295, 295)
+    assert lines("probe/icecore-probe.cpp", 2036, 2036).startswith("static std::string cmd_eval(")
+    assert lines("probe/icecore-probe.cpp", 2269, 2269) == "}"
+    assert lines("helper/icecore/probe.py", 186, 186).startswith("def grade(")
+    assert lines("helper/icecore/api.py", 297, 297).strip().startswith("def eval_job(")
+    assert '"/api/eval"' in lines("helper/icecore/api.py", 320, 320)
 
 
 def test_grade_whole_words_ignoring_case_and_punctuation():
