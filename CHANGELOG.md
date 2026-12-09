@@ -9,6 +9,11 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 0, the ground** (`#/floor/0`). The memory roads, measured: how fast each card and the processor read their
+  own memory, and each card's link, timed with one table of the model's own storage type times one column (the step
+  writing a word is made of). A speed-limit bar divides the bytes one word reads, where Live really put each table,
+  by those speeds, with Live's measured speed as a dot under it. New probe command `roads`, helper job
+  `POST /api/roads`, and `tables_on` in Live's ready event.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
