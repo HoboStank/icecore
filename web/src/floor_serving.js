@@ -9,10 +9,10 @@
 
 const SV = { el: null, busy: false, err: "", res: null, q: null, max: 64 };
 const SV_SRC = {
-  run: "probe/icecore-probe.cpp:1502-1632 (speed_run: every call is llama_decode plus llama_synchronize, timed with std::chrono::steady_clock)",
-  render: "probe/icecore-probe.cpp:1464-1500 (speed_render: your words in the model's chat template, thinking off as Live does it)",
-  request: "probe/icecore-probe.cpp:1761-1767 (the speed request in Live's loop; the notepad is emptied)",
-  helper: "helper/icecore/live.py:304 (Session.speed) and helper/icecore/api.py:236-241 (POST /api/live/speed)",
+  run: "probe/icecore-probe.cpp:1733-1863 (speed_run: every call is llama_decode plus llama_synchronize, timed with std::chrono::steady_clock)",
+  render: "probe/icecore-probe.cpp:1695-1731 (speed_render: your words in the model's chat template, thinking off as Live does it)",
+  request: "probe/icecore-probe.cpp:1993-1999 (the speed request in Live's loop; the notepad is emptied)",
+  helper: "helper/icecore/live.py:343 (Session.speed) and helper/icecore/api.py:243-248 (POST /api/live/speed)",
 };
 const svTok = (v, how) => ms((v >= 100 ? Math.round(v) : v.toFixed(1)) + " words/s", how);
 const svMs = (v, how) => ms((v >= 100 ? Math.round(v) : v >= 10 ? v.toFixed(1) : v.toFixed(2)) + " ms", how);

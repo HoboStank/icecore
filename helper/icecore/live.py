@@ -33,6 +33,7 @@ SPEED_TOKENS = 64
 MIN_SPEED_TOKENS = 16         # fewer written tokens than this: the speed is not given (too short to mean much)
 KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; older ones are read from disk
 TERMINAL = ("done", "error")
+ATTN_TIMEOUT = 120
 # floor 8, the counter (probe request `speed`): the text read again and again in pieces of different sizes
 COUNTER_TEXT = ("Ice floats because it is less dense than the water under it. When water freezes, its molecules lock into an "
                 "open lattice held apart by hydrogen bonds, so the same mass takes up more room. ")
@@ -301,6 +302,44 @@ class Session:
             self._send(run)
         return {"answer": aid, "meta": meta}
 
+    def attn(self, body, timeout=ATTN_TIMEOUT):
+        """The look-back table: one word's share of attention to every word before it, in every attention layer and
+        head (probe request `attn`, see probe/icecore-probe.cpp attn_request). It runs on a second, small context with
+        flash attention off; Live's own context and memory are not touched. Waits for the answer; nothing is kept on disk."""
+        d = {"think": bool(body.get("think", False)), "word": int(body.get("word", -1))}
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        else:
+            raise LiveError("the look-back table needs messages or a prompt")
+        run = _Run("attn", {"attn": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            probe_info = (self.ready or {}).get("probe") or {}
+            if "attn" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the look-back table; rebuild icecore-probe"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the look-back table took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the look-back table failed")
+        attn = next((e for e in events if e.get("event") == "attn"), None)
+        if attn is None:
+            raise LiveError("the engine sent no look-back table")
+        return {"attn": attn, "done": last, "model": dict(self.model or {}), "probe": probe_info}
+
     def speed(self, body, timeout=COUNTER_TIMEOUT):
         """Floor 8, the counter: reading speed and writing speed measured apart (probe request `speed`, see
         probe/README.md). sweep: one text of `tokens` tokens read from an empty memory in pieces of 1, 2, 4 ... n_ubatch
@@ -429,7 +468,7 @@ class Session:
                   "pid": proc.pid if proc is not None and proc.poll() is None else None,
                   "answer": self.cur.meta.get("id") if self.cur is not None and self.cur.kind == "answer" else None}
             if self.ready:
-                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "load_ms")}
+                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "tables_on", "load_ms")}
         if self.phase in ("crashed",):
             st["log_tail"] = self._tail(8)
         return st

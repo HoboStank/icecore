@@ -37,18 +37,18 @@ def test_registers_floor_8_with_a_room():
 
 
 def test_cited_lines_say_what_the_room_says():
-    assert "static std::string speed_render(" in lines(PROBE, 1464, 1464)
-    assert "static void speed_run(" in lines(PROBE, 1502, 1502)
-    run = lines(PROBE, 1502, 1632)
+    assert "static std::string speed_render(" in lines(PROBE, 1695, 1695)
+    assert "static void speed_run(" in lines(PROBE, 1733, 1733)
+    run = lines(PROBE, 1733, 1863)
     for name in ("llama_decode", "llama_synchronize", "steady_clock", "llama_memory_clear", '\\"sweep\\"', '\\"serve\\"',
                  'emit("{\\"event\\": \\"done\\", \\"reason\\": \\"speed\\"}")'):
         assert name in run, name
-    assert lines(PROBE, 1632, 1632).strip() == "}"
-    req = lines(PROBE, 1761, 1767)
+    assert lines(PROBE, 1863, 1863).strip() == "}"
+    req = lines(PROBE, 1993, 1999)
     assert 'req.get("speed")' in req and "cached.clear();" in req and "speed_run(" in req
-    assert '\\"features\\": [\\"speed\\"]' in read(PROBE)
-    assert "def speed(self, body" in lines("helper/icecore/live.py", 304, 304)
-    api = lines("helper/icecore/api.py", 236, 241)
+    assert '\\"features\\": [\\"attn\\", \\"speed\\"]' in read(PROBE)
+    assert "def speed(self, body" in lines("helper/icecore/live.py", 343, 343)
+    api = lines("helper/icecore/api.py", 243, 248)
     assert "def live_speed(q, b):" in api and 'app.route("POST", "/api/live/speed", live_speed)' in api
 
 
