@@ -13,6 +13,21 @@ The building: a new home screen that draws local AI as twelve floors, and rooms 
 
 ### Added
 
+- **Floor 9, helpers in the shop** (retrieval, tool calls, agents), its own room in the building. One question run
+  four ways through Live: alone, with notes from a small filing cabinet pasted in, with a calculator the model can call,
+  and as an agent that can look things up and calculate in turn. Each step shows how big the envelope got, how much of
+  it the notepad already held, and what the model wrote; the bill compares the helpers' cost (words read and written,
+  the notepad's real size, time). Answers are graded against the number worked out from the notes.
+- **Floor 10, the renovation** (LoRA), its own room in the building. Pick an adapter, and the base model and the
+  adapter at half and full strength each carry on the same words, side by side, with where each one leaves the base
+  model's path. The base model's answer is also scored at every strength, word by word (click a word for each
+  strength's top choices). The adapter's wallpaper is shown too: which tables it covers, its rank, and how many
+  numbers it adds. Run by the probe's new `lora` command, with llama.cpp's own adapter loading. If an adapter was found
+  next to another model, the room says so and offers to open that model.
+- **Floor 1, the warehouse** (the model file), its own room in the building. The whole file drawn front to back: the
+  header (the label shelf) and every table where its offset puts it, coloured by how it is packed. Click a table for its
+  label (name, shape, storage type, bits per number, where it starts) and jump to one real block of it in "How it's
+  stored"; click a storage type to find its tables. Read from the file's header; no model has to be loaded.
 - **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
   own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
   memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.

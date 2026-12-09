@@ -32,13 +32,13 @@ def test_registers_floor_0_with_a_room():
 
 
 def test_cited_lines_say_what_the_room_says():
-    roads = lines(PROBE, 2985, 3113)
-    assert "static road_t road_read(" in lines(PROBE, 2985, 2985)
+    roads = lines(PROBE, 3168, 3296)
+    assert "static road_t road_read(" in lines(PROBE, 3168, 3168)
     for name in ("ggml_backend_graph_compute", "ggml_backend_tensor_set", "ggml_backend_tensor_get",
                  '\\"live_threads\\"', '\\"all_threads\\"', '\\"devices\\"'):
         assert name in roads, name
     assert "if (a.threads > 0) { cp.n_threads = a.threads;" in lines(PROBE, 1903, 1903)
-    assert "llama_context_default_params().n_threads" in lines(PROBE, 3076, 3076)
+    assert "llama_context_default_params().n_threads" in lines(PROBE, 3259, 3259)
     assert "static std::string tables_on_json(" in lines(PROBE, 981, 981)
     assert '"tables_on"' in read(PROBE) or '\\"tables_on\\"' in read(PROBE)
     assert "threads" not in read("helper/icecore/live.py")  # Live never passes --threads

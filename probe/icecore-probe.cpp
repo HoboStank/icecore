@@ -2764,6 +2764,189 @@ static std::string cmd_eval(const args_t & a) {
     return o;
 }
 
+// ------------------------------------------------------------------ lora
+//
+// Floor 10, the renovation: what a LoRA adapter does to the words. One model, one adapter (llama_adapter_lora_init),
+// one prompt. For each scale asked (0 = the base model alone, 1 = the adapter at full strength), the answer is written
+// greedily (the top word every time, so the runs are comparable), with the top chances at every step. Then the
+// adapter, at every scale above 0, reads the base model's own answer word by word, so the same words are scored
+// both ways: how much more or less likely the adapter finds each word the base model chose.
+// The job comes in a file (--file JOB.json):
+//   {"lora": "/path/adapter.gguf", "prompt": "Once upon a time", "scales": [0, 1], "max": 40, "top": 5}
+// The prompt is read as given (with the start token the model asks for), so any model and adapter work alike.
+
+static std::string cmd_lora(const args_t & a) {
+    if (a.file.empty()) throw probe_error("lora needs --file JOB.json (see the lora section of icecore-probe.cpp)");
+    const std::string job_text = read_file(a.file);
+    jreader jr(job_text);
+    const jval job = jr.value();
+    if (job.k != jval::OBJ) throw probe_error("the lora job is one JSON object");
+    const jval * jl = job.get("lora");
+    const jval * jp = job.get("prompt");
+    if (!jl || jl->k != jval::STR || jl->s.empty()) throw probe_error("the lora job needs \"lora\": the adapter's path");
+    if (!jp || jp->k != jval::STR || jp->s.empty()) throw probe_error("the lora job needs \"prompt\"");
+    std::vector<float> scales;
+    if (const jval * js = job.get("scales"); js && js->k == jval::ARR)
+        for (auto & v : js->a) scales.push_back((float) std::max(0.0, std::min(4.0, v.n)));
+    if (scales.empty()) scales = { 0.0f, 1.0f };
+    if (scales.size() > 6) throw probe_error("at most 6 scales");
+    if (std::find(scales.begin(), scales.end(), 0.0f) == scales.end()) scales.insert(scales.begin(), 0.0f);   // the base model always runs
+    const jval * jmax = job.get("max");
+    const int max_new = jmax ? std::max(1, std::min(256, (int) jmax->n)) : 40;
+    const jval * jtop = job.get("top");
+    const int K = jtop ? std::max(1, std::min(10, (int) jtop->n)) : 5;
+
+    load_backends(a);
+    plan_t plan;
+    make_plan(a, plan);
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
+    const auto t1 = std::chrono::steady_clock::now();
+    llama_adapter_lora * ad = llama_adapter_lora_init(model, jl->s.c_str());
+    const auto t2 = std::chrono::steady_clock::now();
+    if (!ad) { llama_model_free(model); throw probe_error("llama.cpp could not load the adapter (not a LoRA for this model?)"); }
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) a.n_ctx;
+    cp.n_batch = a.n_batch;
+    cp.n_ubatch = a.n_ubatch;
+    cp.n_seq_max = 1;
+    cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                       : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.no_perf = true;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
+    const int n_ctx = (int) llama_n_ctx(ctx);
+    const int n_ubatch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+    auto cleanup = [&]() { llama_batch_free(batch); llama_free(ctx); llama_model_free(model); };   // frees the adapter too
+    llama_memory_t mem = llama_get_memory(ctx);
+
+    // the adapter at this scale; 0 takes it off the context, so the base model runs exactly as without it
+    auto set_scale = [&](float s) {
+        int32_t rc = s > 0.0f ? llama_set_adapters_lora(ctx, &ad, 1, &s) : llama_set_adapters_lora(ctx, nullptr, 0, nullptr);
+        if (rc != 0) throw probe_error("llama_set_adapters_lora failed");
+        llama_memory_clear(mem, true);   // the notepad was written by the other weights
+    };
+    // read toks[0..] in pieces; on_row gets the logits of every position >= out_from
+    auto read = [&](const std::vector<llama_token> & toks, size_t out_from, const std::function<void(const float *, size_t)> & on_row) {
+        for (size_t i = 0; i < toks.size(); i += n_ubatch) {
+            const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+            batch.n_tokens = n;
+            for (int k = 0; k < n; ++k) {
+                batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                batch.logits[k] = i + k >= out_from;
+            }
+            if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading");
+            llama_synchronize(ctx);
+            for (int k = 0; k < n; ++k) if (i + k >= out_from) on_row(llama_get_logits_ith(ctx, k), i + k);
+        }
+    };
+
+    std::string o;
+    try {
+        const auto ptoks = tokenize(vocab, jp->s, true, false);
+        if (ptoks.empty()) throw probe_error("the prompt gave no tokens");
+        if ((int) ptoks.size() + max_new + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; with the answer it does not fit the context of %d", ptoks.size(), n_ctx));
+        std::string prompt_items;
+        for (size_t i = 0; i < ptoks.size(); ++i) prompt_items += (i ? ", " : "") + token_json(vocab, ptoks[i], (int) i);
+
+        // 1. each scale writes its own answer, greedy
+        std::vector<llama_token> base_answer;
+        std::string runs = "[";
+        for (size_t si = 0; si < scales.size(); ++si) {
+            const auto w0 = std::chrono::steady_clock::now();
+            set_scale(scales[si]);
+            std::vector<float> last(n_vocab);
+            read(ptoks, ptoks.size() - 1, [&](const float * lg, size_t) { std::copy(lg, lg + n_vocab, last.begin()); });
+            std::string steps, text, reason = "max";
+            std::vector<llama_token> answer;
+            int pos = (int) ptoks.size();
+            for (int w = 0; ; ++w) {
+                row_stats r = score_row(last.data(), n_vocab, -1, K);
+                const llama_token tok = r.top[0].first;
+                std::string tj = token_json(vocab, tok, w);
+                tj.pop_back();
+                steps += (w ? ", " : "") + tj + ", \"p\": " + jnum(r.top[0].second, 6) + ", \"entropy\": " + jnum(r.entropy, 5) +
+                         ", \"top\": " + top_json(vocab, r) + "}";
+                if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                if (w >= max_new) break;
+                text += piece_of(vocab, tok, false);
+                answer.push_back(tok);
+                batch.n_tokens = 1;
+                batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while writing");
+                llama_synchronize(ctx);
+                const float * lg = llama_get_logits_ith(ctx, -1);
+                std::copy(lg, lg + n_vocab, last.begin());
+                ++pos;
+            }
+            if (scales[si] == 0.0f && base_answer.empty()) base_answer = answer;   // the base model's own answer
+            runs += std::string(si ? ",\n  " : "\n  ") + "{\"scale\": " + jnum(scales[si], 4) + ", \"text\": " + json_str(text) +
+                    (utf8_valid(text) ? "" : ", \"text_hex\": \"" + hex(text) + "\"") + ", \"reason\": " + json_str(reason) +
+                    ", \"ms\": " + jnum(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(), 6) +
+                    ", \"steps\": [" + steps + "]}";
+        }
+        runs += "]";
+
+        // 2. the same words both ways: every scale above 0 reads the base model's answer, and scores each of its words
+        std::string same = "null";
+        if (!base_answer.empty()) {
+            std::vector<llama_token> all = ptoks;
+            all.insert(all.end(), base_answer.begin(), base_answer.end());
+            same = "[";
+            bool first = true;
+            for (float s : scales) {
+                set_scale(s);
+                std::string items;
+                read(all, ptoks.size() - 1, [&](const float * lg, size_t pos) {
+                    const size_t w = pos + 1 - ptoks.size();
+                    if (w >= base_answer.size()) return;
+                    row_stats r = score_row(lg, n_vocab, base_answer[w], K);
+                    std::string tj = token_json(vocab, base_answer[w], (int) w);
+                    tj.pop_back();
+                    items += (w ? ", " : "") + tj + ", \"p\": " + jnum(r.p, 6) + ", \"rank\": " + std::to_string(r.rank) +
+                             ", \"top\": " + top_json(vocab, r) + "}";
+                });
+                same += std::string(first ? "" : ", ") + "{\"scale\": " + jnum(s, 4) + ", \"words\": [" + items + "]}";
+                first = false;
+            }
+            same += "]";
+        }
+
+        // the adapter's own header facts, as llama.cpp read them
+        std::string am = "{";
+        const int32_t nm = llama_adapter_meta_count(ad);
+        for (int32_t i = 0; i < nm; ++i) {
+            char kb[256] = { 0 }, vb[512] = { 0 };
+            if (llama_adapter_meta_key_by_index(ad, i, kb, sizeof(kb)) < 0) continue;
+            if (llama_adapter_meta_val_str_by_index(ad, i, vb, sizeof(vb)) < 0) continue;
+            am += std::string(am.size() > 1 ? ", " : "") + json_str(kb) + ": " + json_str(vb);
+        }
+        am += "}";
+        char desc[256] = { 0 };
+        llama_model_desc(model, desc, sizeof(desc));
+        o = "{\"ok\": true, \"command\": \"lora\", \"probe\": " + probe_json() + ",\n \"model\": {\"path\": " + json_str(a.model) +
+            ", \"desc\": " + json_str(desc) + ", \"n_vocab\": " + std::to_string(n_vocab) + "},\n \"adapter\": {\"path\": " +
+            json_str(jl->s) + ", \"load_ms\": " + jnum(std::chrono::duration<double, std::milli>(t2 - t1).count(), 6) +
+            ", \"meta\": " + am + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_ctx\": " +
+            std::to_string(n_ctx) + ", \"max\": " + std::to_string(max_new) + ", \"top\": " + std::to_string(K) +
+            ", \"sampler\": \"greedy (the top word every time)\", \"how\": \"llama_adapter_lora_init once; llama_set_adapters_lora "
+            "with the scale before each run (scale 0: no adapter on the context); the notepad is cleared between runs\"}, \"load_ms\": " +
+            jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + ",\n \"prompt\": [" + prompt_items + "],\n \"runs\": " +
+            runs + ",\n \"same_words\": " + same + "}\n";
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+    cleanup();
+    return o;
+}
+
 // ------------------------------------------------------------------ weights
 
 static std::string cmd_weights(const args_t & a) {
@@ -3234,7 +3417,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"eval\", \"roads\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"eval\", \"lora\", \"roads\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -3254,8 +3437,9 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "devices") o = cmd_devices(a);
         else if (a.cmd == "chat") o = cmd_chat(a);
         else if (a.cmd == "eval") o = cmd_eval(a);
+        else if (a.cmd == "lora") o = cmd_lora(a);
         else if (a.cmd == "roads") o = cmd_roads(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, eval, weights, check, devices or roads");
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, eval, lora, weights, check, devices or roads");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);

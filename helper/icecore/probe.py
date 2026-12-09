@@ -236,3 +236,19 @@ def weights(model, tensor, rows, home=None):
     if not rows:
         raise ProbeError("weights needs at least one row")
     return run(["weights", "-m", model, "-t", tensor, "--rows", ",".join(str(r) for r in rows)], home=home)
+
+
+def lora_run(model, job, home=None, ngl=99, ctx=4096, n_cpu_moe=0, override_tensor="", flash_attn="auto", timeout=900):
+    """Floor 10, the renovation (icecore-probe `lora`): job["prompt"] answered greedily with the adapter job["lora"] at
+    each of job["scales"] (0 = the base model alone), and the base model's answer scored word by word at every scale.
+    The job goes through a file, byte for byte."""
+    args = ["lora", "-m", model, "-ngl", ngl, "-c", ctx, "-fa", flash_attn]
+    if n_cpu_moe:
+        args += ["--n-cpu-moe", n_cpu_moe]
+    if override_tensor:
+        args += ["-ot", override_tensor]
+    with tempfile.TemporaryDirectory(prefix="icecore-lora-") as td:
+        path = os.path.join(td, "job.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(job, f, ensure_ascii=False)
+        return run(args + ["--file", path], home=home, timeout=timeout)

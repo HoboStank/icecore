@@ -346,6 +346,24 @@ def register(app):
         return jobs.start("roads", go)
     app.route("POST", "/api/roads", roads)
 
+    # ---- the renovation (floor 10): a LoRA adapter's words, against the base model's ----
+    def lora_job(q, b):
+        p, lp = path_of({"id": b.get("id")}), path_of({"id": b.get("lora")})
+        prompt = str(b.get("prompt", ""))[:2000]
+        scales = [max(0.0, min(float(x), 2.0)) for x in (b.get("scales") or [0, 0.5, 1])][:4]
+        job = {"lora": lp, "prompt": prompt, "scales": scales, "max": max(1, min(int(b.get("max", 40)), 128)), "top": 3}
+
+        def go(prog):
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            with live_engine.on_lock:   # one at a time with Live's loading (see eval_job)
+                where = trace_settings(home, p, prompt + " " * (job["max"] * 8), live_on=live_engine.state()["on"])
+                where.pop("threads", None)
+                r = probe.lora_run(p, job, home=home, **where)
+            r["targets"] = diff.lora_targets(p, lp)   # the tables the adapter papers over, from both headers
+            return r
+        return jobs.start("lora", go)
+    app.route("POST", "/api/lora", lora_job)
+
     # ---- your project ----
     def compare(q, b):
         pa, pb = path_of({"id": b["a"]}), path_of({"id": b["b"]})
