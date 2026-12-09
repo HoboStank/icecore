@@ -268,6 +268,19 @@ def register(app):
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
 
+    # ---- the memory roads (floor 0): no model is loaded; one at a time with Live's loading (both use the card) ----
+    def roads(q, b):
+        kind = str(b.get("type") or "q4_K")
+        if not kind.replace("_", "").isalnum():
+            raise ValueError("type: a ggml type name such as q4_K")
+
+        def go(prog):
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            with live_engine.on_lock:
+                return probe.roads(kind, mib=int(b.get("mib", 512)), home=home)
+        return jobs.start("roads", go)
+    app.route("POST", "/api/roads", roads)
+
     # ---- your project ----
     def compare(q, b):
         pa, pb = path_of({"id": b["a"]}), path_of({"id": b["b"]})

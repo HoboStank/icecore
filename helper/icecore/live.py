@@ -373,7 +373,7 @@ class Session:
                   "pid": proc.pid if proc is not None and proc.poll() is None else None,
                   "answer": self.cur.meta.get("id") if self.cur is not None and self.cur.kind == "answer" else None}
             if self.ready:
-                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "load_ms")}
+                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "tables_on", "load_ms")}
         if self.phase in ("crashed",):
             st["log_tail"] = self._tail(8)
         return st
