@@ -268,6 +268,32 @@ def register(app):
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
 
+    # ---- the inspector (floor 11): the same fixed text and question set on one or two files ----
+    def eval_job(q, b):
+        ids = [i for i in [b.get("id"), b.get("id2")] if i]
+        paths = [path_of({"id": i}) for i in ids]
+        text = str(b.get("text", ""))[:20000]
+        qs = [{"id": str(x.get("id", i + 1)), "ask": str(x["ask"]), "answer": str(x.get("answer", ""))}
+              for i, x in enumerate((b.get("questions") or [])[:20])]
+        job = {"text": text, "questions": qs, "max": max(1, min(int(b.get("max", 32)), 128)), "think": False, "top": 3}
+        sizing = text + "".join(x["ask"] + x["answer"] for x in qs) + " " * (job["max"] * 8)
+
+        def go(prog):
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            runs = []
+            for p in paths:
+                with live_engine.on_lock:   # one at a time with Live's loading: else both count the same free card memory
+                    where = trace_settings(home, p, sizing, live_on=live_engine.state()["on"])
+                    where.pop("threads", None)
+                    r = probe.eval_run(p, job, home=home, **where)
+                for x in r.get("questions") or []:
+                    known = next((k["answer"] for k in qs if k["id"] == x["id"]), "")
+                    x["passed"], x["grade_how"] = probe.grade(x.get("answer"), known)
+                runs.append(r)
+            return {"runs": runs, "ids": ids}
+        return jobs.start("eval", go)
+    app.route("POST", "/api/eval", eval_job)
+
     # ---- your project ----
     def compare(q, b):
         pa, pb = path_of({"id": b["a"]}), path_of({"id": b["b"]})
