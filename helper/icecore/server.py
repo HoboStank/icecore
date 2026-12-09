@@ -159,6 +159,9 @@ class _Server(ThreadingHTTPServer):
     # Python's HTTP server sets SO_REUSEADDR; on Windows that lets a second program bind a port already in use, so
     # "use the next free port" would never happen. There, ask for the port exclusively instead.
     allow_reuse_address = sys.platform != "win32"
+    # Connections that may wait until the helper takes them. Python's own number is 5: a page that asks more at the same
+    # moment then waits half a second for another try, or gets no answer at all.
+    request_queue_size = 128
 
     def server_bind(self):
         if sys.platform == "win32":

@@ -21,7 +21,7 @@ body { display: flex; flex-direction: column; overflow: hidden;
     linear-gradient(rgba(130,200,232,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(130,200,232,.035) 1px, transparent 1px);
   background-size: auto, 28px 28px, 28px 28px; }
 a { color: var(--s0); }
-#topbar { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: rgba(12,25,36,.92);
+#topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 18px; background: rgba(12,25,36,.92);
   border-bottom: 1px solid var(--line); }
 .brand { font-weight: 700; font-size: 17px; letter-spacing: .3px; white-space: nowrap; }
 .brand .logo { color: var(--ink); font-family: var(--display); font-size: 18px; font-weight: 600; letter-spacing: 0; }
@@ -41,6 +41,11 @@ a { color: var(--s0); }
 #crumbs a:hover { background: var(--line); }
 #crumbs .sep { color: var(--faint); }
 #crumbs .here { color: var(--s0); font-weight: 600; }
+#load-note { display: flex; align-items: center; gap: 12px; padding: 4px 18px; font-size: 13.5px; line-height: 1.4; color: var(--gold);
+  background: var(--bg2); border-bottom: 1px solid var(--line); }
+#load-note[hidden] { display: none; }
+#load-note span { min-width: 0; overflow-wrap: anywhere; }
+#load-note button { padding: 2px 10px; flex-shrink: 0; }
 main { flex: 1; display: flex; min-height: 0; }
 #stage { flex: 1; min-width: 0; position: relative; overflow: auto; }
 #stage > svg.view { width: 100%; height: 100%; display: block; }
@@ -278,13 +283,37 @@ table.lx-bars td.n { text-align: right; font-family: var(--mono); }
 .lx-key { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: middle; margin: 0 3px 0 6px; }
 .lx-key.now { background: #fff; } .lx-key.before { background: var(--exp); }
 #info .kv { font-size: 12.5px; }
-/* the top bar on one line up to 1366 wide: a shorter colour key and model picker (same tooltips) */
-@media (max-width: 1560px) {
+/* the top bar on one line at every width above 980 (tools/check_screens.py tries them all): first a shorter colour key and
+   model picker (same tooltips), then smaller spaces, then no colour key. The picker gives way for the last few pixels.
+   With a wider font than Windows' own, fitBar (app.js) adds .tight; if even that is too wide, the bar takes a second line
+   (flex-wrap), so nothing is ever cut off. */
+@media (max-width: 1620px) {
   #topbar { gap: 14px; }
   #legend-real .lg-long { display: none; }
   #model-switch { max-width: 170px; }
   #topbar:has(#live-replays:not([hidden])) { gap: 10px; }   /* room for the replays button (Live off): the bar is */
   #live-replays .rp-long { display: none; }                   /* full at 1366, so only its symbol shows here */
+}
+@media (min-width: 981px) and (max-width: 1340px) {
+  #topbar, #topbar:has(#live-replays:not([hidden])) { gap: 8px; }
+  #modes a { padding: 6px 7px; }
+  #legend-real { padding: 3px 6px; }
+  #help-link { padding: 5px 7px; }
+  #model-switch { max-width: min(170px, 100vw - 1110px); }
+}
+@media (min-width: 981px) and (max-width: 1230px) {
+  #modes a { padding: 6px 5px; }
+  #model-switch { max-width: min(170px, 100vw - 866px); }
+  #legend-real { display: none; }
+  #help-link { margin-left: auto; }
+}
+@media (min-width: 981px) {
+  #topbar.tight { gap: 6px !important; }
+  .tight .lg-long, .tight .rp-long { display: none; }
+  .tight #modes a { padding: 6px 5px; }
+  .tight #legend-real { padding: 3px 6px; }
+  .tight #help-link { padding: 5px 7px; }
+  .tight #model-switch { max-width: min(120px, 100vw - 866px); }
 }
 
 /* ---- the building (building.js): icecore's home screen ---- */

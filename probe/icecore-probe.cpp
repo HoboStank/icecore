@@ -2,8 +2,10 @@
 //
 //   icecore-probe tokenize -m MODEL (-p TEXT | --file FILE) [--no-bos] [--no-parse-special] [--no-escape]
 //   icecore-probe trace    -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c N] [-b N] [-ub N] [-fa on|off|auto]
-//                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [--no-callback]
-//   icecore-probe live     -m MODEL [-ngl N] [-c N] [--observe router[,out]] [--no-callback] (requests on stdin)
+//                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [-ot PLAN] [--no-callback]
+//   icecore-probe live     -m MODEL [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [--observe router[,out]]
+//                          [--no-callback] (requests on stdin)
+//   icecore-probe devices  (every device llama.cpp finds, with its PCI bus id)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   icecore-probe check    [--backend CUDA] [--seconds N] [--why FILE]   (no model: can this build compute on the card?)
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
@@ -29,7 +31,9 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <list>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -52,7 +56,7 @@
 #ifndef ICECORE_LLAMA_BUILD
 #define ICECORE_LLAMA_BUILD "unknown"
 #endif
-#define ICECORE_PROBE_VERSION "1.0.1"
+#define ICECORE_PROBE_VERSION "1.1.0"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -139,7 +143,7 @@ static std::string jnum(double v, int digits = 9) {
 
 struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
-    std::string backend, why;
+    std::string backend, why, ot;
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0, seconds = 120;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
     bool all_outputs = false, plain = false, no_check = false, observe_set = false;
@@ -173,7 +177,7 @@ static int to_int(const std::string & opt, const std::string & v) {
 
 static args_t parse_args(const std::vector<std::string> & a) {
     args_t r;
-    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights or check (see probe/README.md)");
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights, check or devices (see probe/README.md)");
     r.cmd = a[1];
     for (size_t i = 2; i < a.size(); ++i) {
         const std::string & o = a[i];
@@ -195,6 +199,7 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "-ub" || o == "--ubatch-size") r.n_ubatch = to_int(o, val());
         else if (o == "--threads") r.threads = to_int(o, val());
         else if (o == "--n-cpu-moe") r.n_cpu_moe = to_int(o, val());
+        else if (o == "-ot" || o == "--override-tensor") { const std::string v = val(); r.ot += (r.ot.empty() ? "" : ",") + v; }
         else if (o == "-fa" || o == "--flash-attn") r.fa = val();
         else if (o == "--backend") r.backend = val();
         else if (o == "--seconds") r.seconds = to_int(o, val());
@@ -426,6 +431,17 @@ static void load_backends(const args_t & a) {
         ggml_backend_load_all();   // next to the executable, then the current folder
         g_backend_dir = "(next to the probe)";
     }
+#ifdef ICECORE_TEST_RPC
+    // test builds only (README, "A stand-in card"): llama.cpp's own ggml-rpc-server on this PC, used as if it were a card
+    if (const char * port = getenv("ICECORE_TEST_RPC_PORT")) {
+        typedef ggml_backend_reg_t (*add_server_t)(const char * endpoint);
+        ggml_backend_reg_t rpc = ggml_backend_reg_by_name("RPC");
+        auto add = rpc ? (add_server_t) ggml_backend_reg_get_proc_address(rpc, "ggml_backend_rpc_add_server") : nullptr;
+        ggml_backend_reg_t reg = add ? add(("127.0.0.1:" + std::to_string(atoi(port))).c_str()) : nullptr;
+        if (!reg) throw probe_error("the stand-in card did not answer");
+        ggml_backend_register(reg);
+    }
+#endif
     llama_backend_init();
     if (ggml_backend_dev_count() == 0) {
         throw probe_error("no ggml backend found; put the probe next to llama.cpp's libraries or pass --llama-dir");
@@ -448,11 +464,13 @@ static std::string devices_json() {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
+        ggml_backend_dev_props props = {};
+        ggml_backend_dev_get_props(d, &props);
         if (i) o += ", ";
         o += "{\"name\": " + json_str(ggml_backend_dev_name(d)) + ", \"description\": " +
              json_str(ggml_backend_dev_description(d)) + ", \"type\": \"" + dev_type_name(ggml_backend_dev_type(d)) +
              "\", \"memory_free_bytes\": " + std::to_string(fr) + ", \"memory_total_bytes\": " + std::to_string(tot) +
-             "}";
+             ", \"bus_id\": " + (props.device_id && *props.device_id ? json_str(props.device_id) : "null") + "}";
     }
     return o + "]";
 }
@@ -530,6 +548,52 @@ static llama_model * load_model(const args_t & a, bool vocab_only, int ngl,
         throw probe_error("llama.cpp could not load the model " + a.model + (why.empty() ? "" : ": " + why));
     }
     return m;
+}
+
+// Which tables go where, for the loader: the first pattern that matches a tensor's name wins.
+// -ot: "pattern=place,..." as llama.cpp's own option takes it and its fit calculator prints it (passed on unchanged).
+// --n-cpu-moe N: the expert tables of the first N layers in system memory (like llama.cpp's option); after -ot's.
+struct plan_t {
+    std::list<std::string> patterns;             // the loader keeps pointers to them: a list never moves its items
+    std::vector<llama_model_tensor_buft_override> ov;
+    std::vector<std::regex> re;                  // the same patterns, to check the result (weights_json)
+};
+
+static void make_plan(const args_t & a, plan_t & plan) {
+    auto add = [&](const std::string & pattern, ggml_backend_buffer_type_t buft) {
+        try { plan.re.emplace_back(pattern); }
+        catch (const std::regex_error &) { throw probe_error("-ot: '" + pattern + "' is not a pattern llama.cpp can read"); }
+        plan.patterns.push_back(pattern);
+        plan.ov.push_back({ plan.patterns.back().c_str(), buft });
+    };
+    if (!a.ot.empty()) {
+        std::map<std::string, ggml_backend_buffer_type_t> places;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            ggml_backend_buffer_type_t b = ggml_backend_dev_buffer_type(ggml_backend_dev_get(i));
+            if (b) places[ggml_backend_buft_name(b)] = b;
+        }
+        std::stringstream ss(a.ot);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            const size_t eq = item.find('=');
+            if (eq == std::string::npos || eq == 0) throw probe_error("-ot takes pattern=place,... and got '" + item + "'");
+            const auto it = places.find(item.substr(eq + 1));
+            if (it == places.end()) {
+                std::string have;
+                for (const auto & p : places) have += (have.empty() ? "" : ", ") + p.first;
+                throw probe_error("-ot: this llama.cpp has no place called '" + item.substr(eq + 1) + "' (it has: " + have + ")");
+            }
+            add(item.substr(0, eq), it->second);
+        }
+    }
+    if (a.n_cpu_moe > 0) {
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
+        for (int i = 0; i < a.n_cpu_moe; ++i) {
+            add(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i), ggml_backend_dev_buffer_type(cpu));
+        }
+    }
+    if (!plan.ov.empty()) plan.ov.push_back({ nullptr, nullptr });
 }
 
 static std::string meta(const llama_model * m, const std::string & key) {
@@ -631,6 +695,9 @@ struct trace_state {
     bool passive = false;        // check pass: observe nothing
     bool discover = false;       // discovery pass: observe nothing, record the graph's node names
     std::vector<std::string> seen_names;
+    // the model's tables the graph uses, from the discovery pass. A name can be there twice: a word table that is also
+    // the output table is loaded once in system memory and once on the card.
+    std::set<std::pair<std::string, const ggml_tensor *>> weights;
     std::map<std::string, std::pair<int, int>> router_end;   // node name -> (layer, rank in W_NAMES)
     int64_t out_row_values = 0;  // values per token of the layer output, measured on layer 0 (never cropped)
     int64_t n_used = 0;          // experts per token, from the first ffn_moe_topk seen
@@ -760,6 +827,11 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     if (ask && s->passive) return false;
     if (ask && s->discover) {
         s->seen_names.push_back(name);
+        for (int k = 0; k < GGML_MAX_SRC; ++k) {
+            const ggml_tensor * w = t->src[k];
+            while (w && w->view_src) w = w->view_src;
+            if (w && w->buffer && ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) s->weights.insert({ w->name, w });
+        }
         return false;
     }
     const auto re = s->obs_router_end ? s->router_end.find(name) : s->router_end.end();
@@ -842,6 +914,52 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     return true;
 }
 
+static bool in_system_memory(ggml_backend_buffer_type_t b) {
+    ggml_backend_dev_t d = ggml_backend_buft_get_device(b);
+    return ggml_backend_buft_is_host(b) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
+}
+
+// Where the model's tables are, read from the loaded tensors the graph uses (not from the plan): the total per place,
+// and, with a plan, every table it names. A plan's "CPU" means system memory: llama.cpp picks the kind (CPU_Mapped,
+// CPU_REPACK). "null" when nothing was observed.
+static std::string weights_json(const trace_state & s, const plan_t & plan) {
+    if (s.weights.empty()) return "null";
+    struct total_t { size_t n = 0, in_layers = 0, bytes = 0; bool ram = false; };
+    std::map<std::string, total_t> places;
+    std::map<std::string, std::string> named;
+    std::string wrong;
+    for (const auto & w : s.weights) {
+        ggml_backend_buffer_type_t is = ggml_backend_buffer_get_type(w.second->buffer);
+        auto & p = places[where(w.second)];
+        p.n++;
+        p.in_layers += w.first.rfind("blk.", 0) == 0;
+        p.bytes += ggml_nbytes(w.second);
+        p.ram = in_system_memory(is);
+        for (size_t i = 0; i < plan.re.size(); ++i) {
+            if (!std::regex_search(w.first, plan.re[i])) continue;
+            std::string & list = named[where(w.second)];
+            list += (list.empty() ? "" : ", ") + json_str(w.first);
+            if (is != plan.ov[i].buft && !(in_system_memory(plan.ov[i].buft) && in_system_memory(is))) {
+                wrong += (wrong.empty() ? "" : ", ") + json_str(w.first);
+            }
+            break;
+        }
+    }
+    std::string o = "{\"places\": [", sep;
+    for (const auto & p : places) {
+        o += sep + "{\"name\": " + json_str(p.first) + ", \"system_memory\": " + (p.second.ram ? "true" : "false") +
+             ", \"tensors\": " + std::to_string(p.second.n) + ", \"layer_tensors\": " +
+             std::to_string(p.second.in_layers) + ", \"bytes\": " + std::to_string(p.second.bytes) + "}";
+        sep = ", ";
+    }
+    o += "], \"plan\": ";
+    if (plan.re.empty()) return o + "null}";
+    o += "{\"tensors\": {";
+    sep.clear();
+    for (const auto & n : named) { o += sep + json_str(n.first) + ": [" + n.second + "]"; sep = ", "; }
+    return o + "}, \"not_as_planned\": [" + wrong + "]}}";
+}
+
 // How llama-server b13019 cuts a prompt into decode calls (tools/server/server-context.cpp): batches of up to n_batch
 // tokens, and, when the model's memory cannot be rolled back (recurrent or hybrid layers) or it uses sliding-window
 // attention, the last 4 + n_ubatch and the last 4 tokens end a batch, so a checkpoint can be saved there. llama.cpp
@@ -876,21 +994,11 @@ static std::string cmd_trace(const args_t & a) {
     load_backends(a);
     std::string prompt = a.prompt.empty() ? read_file(a.file) : a.prompt;
 
-    // --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
-    std::vector<std::string> patterns;
-    std::vector<llama_model_tensor_buft_override> ov;
-    if (a.n_cpu_moe > 0) {
-        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
-        for (int i = 0; i < a.n_cpu_moe; ++i) {
-            patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
-        }
-        for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
-        ov.push_back({ nullptr, nullptr });
-    }
+    plan_t plan;
+    make_plan(a, plan);
 
     const auto t0 = std::chrono::steady_clock::now();
-    llama_model * model = load_model(a, false, a.ngl, &ov);
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
     const auto t1 = std::chrono::steady_clock::now();
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const std::string arch = meta(model, "general.architecture");
@@ -1093,7 +1201,8 @@ static std::string cmd_trace(const args_t & a) {
     std::string rl;
     for (size_t r = 0; r < runs.size(); ++r) rl += (r ? ", " : "") + std::to_string(runs[r]);
     o += " \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_cpu_moe\": " +
-         std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " + std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
+         std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) + ", \"n_ctx\": " +
+         std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
          std::to_string(n_batch) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
          ", \"flash_attn\": \"" + a.fa + "\", \"threads\": " + std::to_string(a.threads) +
          ", \"chat\": " + (a.chat ? "true" : "false") + ", \"chat_template\": " + json_str(tmpl_used) +
@@ -1102,6 +1211,7 @@ static std::string cmd_trace(const args_t & a) {
          "\", \"callback\": " + (a.plain ? "false" : "true") + "},\n";
     o += " \"system\": {\"backends_from\": " + json_str(g_backend_dir) + ", \"system_info\": " +
          json_str(llama_print_system_info()) + ", \"devices\": " + devices_json() + "},\n";
+    o += " \"weights_on\": " + weights_json(st, plan) + ",\n";
     o += " \"prompt\": " + json_str(prompt) + ",\n \"text\": " + json_str(text) + ",\n";
     o += " \"tokens\": [";
     for (int k = 0; k < st.n_total; ++k) o += (k ? ", " : "") + token_json(vocab, toks[k], k);
@@ -1318,17 +1428,6 @@ static void emit(const std::string & line) {
     fflush(stdout);
 }
 
-// --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
-static void moe_overrides(const args_t & a, std::vector<std::string> & patterns,
-                          std::vector<llama_model_tensor_buft_override> & ov) {
-    if (a.n_cpu_moe <= 0) return;
-    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
-    for (int i = 0; i < a.n_cpu_moe; ++i) patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
-    for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
-    ov.push_back({ nullptr, nullptr });
-}
-
 // the top-k next tokens from one row of logits: softmax over the whole vocabulary in double, temperature 1
 static std::string next_top_json(const llama_vocab * vocab, const float * logits, int n_vocab, int K) {
     double mx = -INFINITY;
@@ -1353,11 +1452,10 @@ static std::string next_top_json(const llama_vocab * vocab, const float * logits
 
 static std::string cmd_live(const args_t & a) {
     load_backends(a);
-    std::vector<std::string> patterns;
-    std::vector<llama_model_tensor_buft_override> ov;
-    moe_overrides(a, patterns, ov);
+    plan_t plan;
+    make_plan(a, plan);
     const auto t0 = std::chrono::steady_clock::now();
-    llama_model * model = load_model(a, false, a.ngl, &ov);
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
     const auto t1 = std::chrono::steady_clock::now();
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const std::string arch = meta(model, "general.architecture");
@@ -1434,10 +1532,11 @@ static std::string cmd_live(const args_t & a) {
          std::to_string(st.n_layer) + ", \"n_vocab\": " + std::to_string(n_vocab) + ", \"n_expert\": " +
          (ne.empty() ? "0" : ne) + ", \"router_ends_found\": " + std::to_string(st.router_end.size()) +
          ", \"no_rollback\": " + (no_rollback ? "true" : "false") + "}, \"settings\": {\"n_gpu_layers\": " +
-         std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " +
+         std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " +
+         json_str(a.ot) + ", \"n_ctx\": " +
          std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"flash_attn\": \"" + a.fa +
          "\", \"callback\": " + (a.plain ? "false" : "true") + ", \"observe\": " + json_str(a.plain ? "" : observe) +
-         "}, \"devices\": " + devices_json() + ", \"load_ms\": " +
+         "}, \"devices\": " + devices_json() + ", \"weights_on\": " + weights_json(st, plan) + ", \"load_ms\": " +
          jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + "}");
 
     // one step's picks: per layer the expert ids (null where llama.cpp did not run the router for this token),
@@ -1832,6 +1931,13 @@ static std::string cmd_check(const args_t & a) {
     return "{\"ok\": true, \"command\": \"check\", \"probe\": " + probe_json() + ", \"devices\": [" + list + "]}\n";
 }
 
+// ------------------------------------------------------------------ devices
+
+static std::string cmd_devices(const args_t & a) {
+    load_backends(a);
+    return "{\"ok\": true, \"command\": \"devices\", \"probe\": " + probe_json() + ", \"devices\": " + devices_json() + "}\n";
+}
+
 // ------------------------------------------------------------------ main
 
 int main(int argc, char ** argv) {
@@ -1846,7 +1952,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -1863,7 +1969,8 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "live") o = cmd_live(a);
         else if (a.cmd == "weights") o = cmd_weights(a);
         else if (a.cmd == "check") o = cmd_check(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights or check");
+        else if (a.cmd == "devices") o = cmd_devices(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights, check or devices");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);

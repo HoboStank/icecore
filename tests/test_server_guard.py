@@ -1,6 +1,7 @@
 """The helper answers only at this PC's own address, and refuses posts from other web sites."""
 import http.client
 import json
+import socket
 import threading
 
 from icecore.server import serve
@@ -68,3 +69,30 @@ def test_second_helper_takes_the_next_port(tmp_path):
     finally:
         a.server_close()
         b.server_close()
+
+
+def test_many_connections_may_wait(tmp_path):
+    """40 connections while the helper is too busy to take any: all of them wait their turn and get an answer, also a
+    refused one. With Python's own queue of 5 the rest are turned away."""
+    httpd = serve(str(tmp_path), port=18760)        # it listens, but nobody takes connections yet
+    httpd.app.route("GET", "/api/ping", lambda q, b: {"ok": True})
+    port, waiting = httpd.server_address[1], []
+    host = f"Host: 127.0.0.1:{port}\r\n"
+    try:
+        for _ in range(40):
+            try:
+                waiting.append(socket.create_connection(("127.0.0.1", port), timeout=2))
+            except OSError:
+                break
+        assert len(waiting) == 40, f"only {len(waiting)} connections may wait"
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        for i, s in enumerate(waiting):
+            s.settimeout(10)
+            s.sendall((f"GET /api/ping HTTP/1.1\r\n{host}\r\n" if i % 2 else
+                       f"POST /api/ping HTTP/1.1\r\n{host}Origin: https://evil.example\r\nContent-Length: 2\r\n\r\n{{}}").encode())
+        assert [s.makefile("rb").readline().split()[1] for s in waiting] == [b"403", b"200"] * 20
+        httpd.shutdown()
+    finally:
+        for s in waiting:
+            s.close()
+        httpd.server_close()

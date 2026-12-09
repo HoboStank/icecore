@@ -124,6 +124,20 @@ def version(home=None):
     return run(["version"], home=home)
 
 
+def devices(home=None, llama_dir=None, timeout=60):
+    """Every device llama.cpp finds: name ("CUDA0"), description, type, memory, bus_id ("0000:01:00.0", or None)."""
+    return run(["devices"], home=home, llama_dir=llama_dir, timeout=timeout)["devices"]
+
+
+def knows_plans(home=None, llama_dir=None):
+    """Can this probe follow a plan that splits a model (-ot)? icecore 1.0.1's can't. It got `devices` at the same time."""
+    try:
+        devices(home=home, llama_dir=llama_dir)
+    except ProbeError as e:
+        return "unknown command" not in str(e)
+    return True
+
+
 def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_special=True, escapes=True):
     """The model's own tokenizer, with llama-tokenize's defaults. Give text (one string) or texts (a list)."""
     extra = (["--no-bos"] if no_bos else []) + ([] if parse_special else ["--no-parse-special"]) + \
@@ -142,7 +156,7 @@ def tokenize(model, text=None, texts=None, home=None, no_bos=False, parse_specia
 
 
 def trace(model, prompt, home=None, ngl=99, top=10, chat=False, ctx=2048, batch=512, ubatch=512, flash_attn="auto",
-          n_cpu_moe=0, threads=0, split="server", all_outputs=False, check=True, timeout=1800):
+          n_cpu_moe=0, override_tensor="", threads=0, split="server", all_outputs=False, check=True, timeout=1800):
     """One prompt through the model: tokens, per-layer router picks and output sizes, top-K next words.
 
     Defaults read the prompt exactly as llama-server does (split="server": the same graph runs; output only at the
@@ -161,6 +175,8 @@ def trace(model, prompt, home=None, ngl=99, top=10, chat=False, ctx=2048, batch=
         args.append("--no-check")
     if n_cpu_moe:
         args += ["--n-cpu-moe", n_cpu_moe]
+    if override_tensor:
+        args += ["-ot", override_tensor]
     if threads:
         args += ["--threads", threads]
     # the prompt goes through a file, so any text (line breaks, quotes, any language) arrives byte for byte

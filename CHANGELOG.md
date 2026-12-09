@@ -15,7 +15,38 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   (floors not started are scaffolding), **Finished** shows every floor built. Click a floor to walk in: each floor
   links to the pages that already show it and says what is not built yet. New floors plug in with one call
   (`registerFloor`, `web/src/floors.js`).
-- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi. The app itself has not changed.
+
+## [1.1.0] - 2026-12-09
+
+Bigger models on smaller cards.
+
+### Added
+
+- Live runs models with experts that are bigger than your graphics card. It follows the plan of llama.cpp's fit calculator,
+  which keeps some of the model's tables in normal memory. Until now Live refused such a plan. (Issue #5, reported by
+  RayJoeMan.)
+- "Follow one word" works with models that are bigger than your graphics card, with the same plan as Live. It used to ask
+  for the whole model on the card.
+- Both pages say how much of the model is on the card and how much is in normal memory.
+- `icecore-probe devices`: every device llama.cpp finds, with its PCI bus id. `trace` and `live` take llama.cpp's `-ot`.
+- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi.
+
+### Changed
+
+- Live and "Follow one word" leave room for what other programs hold on an NVIDIA card. On Windows they used to plan for the
+  whole card.
+- If the fit calculator spreads a model over several cards, icecore says how to use one card.
+- Live can only be switched on once a model is open.
+
+### Fixed
+
+- With several NVIDIA cards of the same name, busy, temperature and used memory now belong to the right card. (Reported by
+  RayJoeMan.)
+- The helper no longer stalls when many requests arrive at once.
+- If your model can't be loaded, the page tries again, then tells you and offers "Try again". It used to stay on the built-in
+  example without a word.
+- "Start here" is no longer cut off at some window widths.
+- Live's longer messages are shown in full.
 
 ## [1.0.1] - 2026-12-08
 

@@ -33,6 +33,16 @@ Build on Linux:
     cmake -S probe -B probe/build -DCMAKE_BUILD_TYPE=Release -DLLAMA_SRC=... -DLLAMA_LIB_DIR=...
     cmake --build probe/build
 
+### A stand-in card (test build only)
+To test plans that split a model between a card and normal memory without using a card, llama.cpp's own
+`ggml-rpc-server` (in the official CPU build) runs on 127.0.0.1. llama.cpp treats it as a card; the processor does the
+work. A probe built with `-DICECORE_TEST_RPC=ON` connects to it when `ICECORE_TEST_RPC_PORT` is set. The released probe
+is built without it and has no code that connects to anything. `tests/standin.py` starts and stops the server; the
+tests that need it skip without this build.
+
+    probe\build-windows.cmd "" "" test-rpc        (output build\probe-rpc\icecore-probe.exe)
+    cmake -S probe -B build/probe-rpc -DICECORE_TEST_RPC=ON ...   (Linux, then cmake --build build/probe-rpc)
+
 CI: `.github/workflows/probe.yml` downloads the release archive (sha256 checked), builds for Windows x64 and Linux
 x64, checks `tokenize` against the release's own `llama-tokenize`, and uploads the binaries as workflow artifacts.
 
@@ -55,6 +65,28 @@ The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when t
 it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,
 `--no-parse-special`, `--no-escape` change that. `--file` holds one text per line. Pieces are printed with special
 tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `piece_hex`.
+
+### A model bigger than the card: `-ot PLAN` and `--n-cpu-moe N` (`trace` and `live`)
+- `-ot "pattern=place,..."` is llama.cpp's own option (`--override-tensor`): a table whose name matches the pattern goes
+  to that place; the first match wins. llama.cpp's fit calculator answers with such a plan when a model doesn't fit on
+  the card, and Live passes it on unchanged. Places are the names of this build's memory types (`CPU`, `CUDA0`, ...).
+- `--n-cpu-moe N`: the expert tables of the first N layers stay in normal memory. It becomes the same kind of list.
+- `weights_on` in the answer (`trace`) and in the `ready` event (`live`) says where the tables really are, read from the
+  loaded tensors that the graph uses in the discovery pass, not from the plan (`null` if there was no such pass):
+
+      {"places": [{"name": "CUDA0", "system_memory": false, "tensors", "layer_tensors", "bytes"},
+                  {"name": "CPU_Mapped", ...}],
+       "plan": null | {"tensors": {"CPU_Mapped": ["blk.0.ffn_down_exps.weight", ...]}, "not_as_planned": []}}
+
+  A plan's `CPU` means normal memory; llama.cpp picks the kind (`CPU_Mapped`, `CPU_REPACK`). `not_as_planned` lists
+  tables the plan names that ended up somewhere else. `layer_tensors` counts the tables that belong to a layer: 0 in
+  normal memory means every layer is on the card (llama.cpp always keeps the word table in normal memory).
+
+### `devices`
+Every device llama.cpp finds: `{"name", "description", "type", "memory_free_bytes", "memory_total_bytes", "bus_id"}`.
+`bus_id` is the card's PCI bus id from llama.cpp's device properties, like `0000:01:00.0`, or `null`. At b13019 the CUDA
+build has it, and the Vulkan build when the driver offers `VK_EXT_pci_bus_info`. The helper uses it to tell cards with
+the same name apart. The same list is in `trace` (`system.devices`) and `live` (`ready`).
 
 ### `trace -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c 2048] [-b 512] [-ub 512] [-fa auto] ...`
 One prompt through the model with llama.cpp's eval callback (`cb_eval`). The prompt is used as given (no escapes;
@@ -80,6 +112,9 @@ parsed). `--chat` renders it first with `llama_chat_apply_template` (llama.cpp's
 - `observation_check`: the prompt is run a second time with the callback observing nothing and every logit of the
   last token is compared bit for bit with the traced run (`logits_identical`, `max_abs_logit_diff`). `next.top`
   comes from that unobserved run. `--no-check` skips it.
+  With Vulkan and a model that is partly in normal memory, the two runs can differ in the last digit (seen: up to 0.000006 on
+  scores around 27): llama.cpp's Vulkan backend joins some steps into one, and observing cuts those joins. With
+  `GGML_VK_DISABLE_FUSION=1` they were the same.
 
 What the numbers are:
 - Router picks: the experts chosen for each token, in the router's order, and the weights from the last of
@@ -96,11 +131,12 @@ Output shape:
     {"ok": true, "command": "trace", "probe": {"name", "version", "llama_build"},
      "model": {"path", "arch", "desc", "n_layer", "n_embd", "n_vocab", "n_expert", "n_expert_used",
                "recurrent_or_hybrid", "n_swa"},
-     "settings": {"n_gpu_layers", "n_cpu_moe", "n_ctx", "n_batch", "n_ubatch", "flash_attn", "threads", "chat",
+     "settings": {"n_gpu_layers", "n_cpu_moe", "override_tensor", "n_ctx", "n_batch", "n_ubatch", "flash_attn", "threads", "chat",
                   "chat_template", "add_special", "parse_special", "split", "graph_runs": [int], "outputs",
                   "callback", "observe"},
      "system": {"backends_from", "system_info", "devices": [{"name", "description", "type",
-                "memory_free_bytes", "memory_total_bytes"}]},
+                "memory_free_bytes", "memory_total_bytes", "bus_id"}]},
+     "weights_on": see above,
      "prompt": str, "text": str (what was tokenised),
      "tokens": [{"i", "id", "piece", ("piece_hex")}],
      "layer_out_norm_is": str, "router_weights_are": str, "null_means": str,
@@ -113,7 +149,7 @@ Output shape:
      "observation_check": {"done", "logits_identical", "max_abs_logit_diff", "what"},
      "timing_ms": {"load", "decode", "note"}}
 
-### `live -m MODEL [-ngl N] [-c 2048] [--observe router[,out]] [--no-callback] [--n-cpu-moe N]`
+### `live -m MODEL [-ngl N] [-c 2048] [--observe router[,out]] [--no-callback] [--n-cpu-moe N] [-ot PLAN]`
 Loads the model once, then answers requests one at a time: one JSON object per line on stdin, one JSON event per
 line on stdout (flushed after every line). This is what icecore's Live mode reads from.
 
@@ -129,7 +165,8 @@ died), it ends too.
 
 Events:
 
-    {"event": "ready", "probe", "model": {..., "n_expert", "router_ends_found", "no_rollback"}, "settings", "load_ms"}
+    {"event": "ready", "probe", "model": {..., "n_expert", "router_ends_found", "no_rollback"}, "settings", "devices",
+     "weights_on", "load_ms"}
     {"event": "step", "phase": "read",  "pos", "token": {"id", "piece"}, "experts", "weights", ("out_norm")}
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
