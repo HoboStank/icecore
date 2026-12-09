@@ -477,7 +477,8 @@ static std::string devices_json() {
 
 static std::string probe_json() {
     return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
-           "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD + "\"}";
+           "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD +
+           "\", \"features\": [\"attn\"]}";   // live requests this probe knows beyond 1.1.0's
 }
 
 static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
@@ -1306,6 +1307,7 @@ static std::string cmd_trace(const args_t & a) {
 // one JSON object per line:
 //   {"messages": [{"role": "user", "content": "..."}, ...], "max": 256, "think": false, "temp": 0, "seed": 1,
 //    "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}  or  {"quit": true}
+//   or  {"attn": {...}} (one word's look-back table, see attn_request above)
 // It answers with JSON lines: {"event": "ready", ...} once; then per request {"event": "step", ...} for every token
 // it reads or writes, and {"event": "done", ...}; or {"event": "error", ...}.
 
@@ -1456,6 +1458,208 @@ static std::string next_top_json(const llama_vocab * vocab, const float * logits
     return o + "]";
 }
 
+// ------------------------------------------------------------------ attention (Live request "attn")
+// One word's look-back table: in each attention layer, for each head, the share of attention the word gives to every
+// word before it (and to itself). It is the kq_soft_max node of llama.cpp's attention without flash attention, read
+// through the eval callback. A second, small context on the same loaded model runs it with flash attention off (flash
+// attention fuses this step, so there is no node to read); Live's own context and memory are not touched.
+
+static const int ATTN_MAX_TOKENS = 512;   // the table is tokens x tokens x heads floats per layer; keep it small
+
+struct attn_layer {
+    bool seen = false;
+    int n_head = 0;
+    int64_t n_kv = 0;
+    std::vector<float> w;        // [head][token]: the word's row, cells 0..n_tok-1
+    double outside = 0.0;        // the most any head gave to cells past the last token (masked: should be 0)
+    double sum_min = INFINITY, sum_max = -INFINITY;   // each head's row sum (1 unless the model has attention sinks)
+    int visible = -1, first_visible = -1;             // from the mask row: cells the word may look at
+    std::string ran_on, mask_type;
+};
+
+struct attn_state {
+    int n_layer = 0, n_tok = 0, extra = 0;
+    std::vector<attn_layer> layers;
+    std::vector<uint8_t> raw;
+    std::string bad;
+};
+
+static bool attn_cb(struct ggml_tensor * t, bool ask, void * ud) {
+    auto * s = (attn_state *) ud;
+    const int il = name_layer(t->name, "kq_soft_max-");
+    if (ask) return il >= 0;
+    if (il < 0 || !s->bad.empty()) return true;
+    if (il >= s->n_layer) { s->extra++; return true; }   // e.g. an MTP block after the trunk
+    const int n = s->n_tok, row = n - 1;
+    // [n_kv, n_tokens, n_head, n_stream]: kq = k x q, then softmax over the cells (ne[0])
+    if (t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float) || t->ne[1] != n || t->ne[0] < n || t->ne[3] != 1) {
+        s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld, %lld] (%s) in a run of %d tokens", t->name,
+                     (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+                     ggml_type_name(t->type), n);
+        return true;
+    }
+    auto & L = s->layers[il];
+    L.seen = true;
+    L.n_head = (int) t->ne[2];
+    L.n_kv = t->ne[0];
+    L.ran_on = where(t);
+    L.w.assign((size_t) L.n_head * n, 0.0f);
+    std::vector<float> r((size_t) t->ne[0]);
+    for (int h = 0; h < L.n_head; ++h) {
+        ggml_backend_tensor_get(t, r.data(), (size_t) row * t->nb[1] + (size_t) h * t->nb[2], r.size() * sizeof(float));
+        double sum = 0.0, out = 0.0;
+        for (int64_t c = 0; c < t->ne[0]; ++c) {
+            sum += r[c];
+            if (c < n) L.w[(size_t) h * n + c] = r[c];
+            else out += r[c];
+        }
+        L.outside = std::max(L.outside, out);
+        L.sum_min = std::min(L.sum_min, sum);
+        L.sum_max = std::max(L.sum_max, sum);
+    }
+    // the mask row: 0 where the word may look, -inf where it may not (the future, padding, and outside a window)
+    const ggml_tensor * m = t->src[1];
+    if (m && m->buffer && (m->type == GGML_TYPE_F32 || m->type == GGML_TYPE_F16) && m->ne[0] >= n && m->ne[1] > row) {
+        const size_t es = ggml_type_size(m->type);
+        s->raw.resize((size_t) m->ne[0] * es);
+        ggml_backend_tensor_get(m, s->raw.data(), (size_t) row * m->nb[1], s->raw.size());
+        L.visible = 0;
+        L.mask_type = ggml_type_name(m->type);
+        for (int64_t c = 0; c < m->ne[0]; ++c) {
+            const float v = read_f(s->raw.data() + c * es, m->type);
+            if (std::isinf(v) && v < 0) continue;
+            if (c >= n) { s->bad = fmt("%s: the mask lets the word see cell %lld, past the last token", t->name, (long long) c); return true; }
+            if (L.first_visible < 0) L.first_visible = (int) c;
+            L.visible++;
+        }
+    }
+    return true;
+}
+
+// the text of a request: rendered with the model's chat template, or as given (as Live's answers do)
+static std::string request_text(const llama_model * model, const llama_vocab * vocab, const jval & req, std::string & how) {
+    const jval * jth = req.get("think");
+    const bool think = jth ? jth->b : true;
+    if (const jval * msgs = req.get("messages")) {
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+        std::vector<std::string> roles, contents;
+        for (auto & m : msgs->a) {
+            const jval * r = m.get("role");
+            const jval * c = m.get("content");
+            if (!r || !c) throw probe_error("each message needs role and content");
+            roles.push_back(r->s);
+            contents.push_back(c->s);
+        }
+        std::vector<llama_chat_message> cm;
+        size_t total = 0;
+        for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+        std::vector<char> buf(total * 2 + 4096);
+        int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        if (n > (int) buf.size()) {
+            buf.resize(n + 1);
+            n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        }
+        if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+        std::string text(buf.data(), n);
+        how = "llama_chat_apply_template";
+        if (!think) {
+            const auto tt = tokenize(vocab, "<think>", false, true);
+            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                text += "<think>\n\n</think>\n\n";
+                how += " + empty <think></think> (thinking off)";
+            }
+        }
+        return text;
+    }
+    if (const jval * p = req.get("prompt")) { how = "as given"; return p->s; }
+    throw probe_error("a request needs \"messages\" or \"prompt\"");
+}
+
+// {"attn": {"messages": [...] | "prompt": "...", "think": false, "word": -1}}: word is the token index (negative counts
+// from the end; -1, the last token). Answers {"event": "attn", ...} then {"event": "done", "reason": "attn", ...}.
+static void attn_request(llama_model * model, const llama_vocab * vocab, const jval & d, const args_t & a) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string how;
+    const std::string text = request_text(model, vocab, d, how);
+    const auto toks = tokenize(vocab, text, true, true);
+    if (toks.empty()) throw probe_error("attn: the request gave no tokens");
+    const jval * jw = d.get("word");
+    int word = jw ? (int) jw->n : -1;
+    if (word < 0) word += (int) toks.size();
+    if (word < 0 || word >= (int) toks.size()) throw probe_error(fmt("attn: word must be 0 to %zu (or negative, from the end)", toks.size() - 1));
+    if (word >= ATTN_MAX_TOKENS) throw probe_error(fmt("attn: the word must be one of the first %d tokens (it is token %d)", ATTN_MAX_TOKENS, word));
+    const int n = word + 1;   // later tokens can't change this word's row (each word looks back only), so they are not read
+
+    attn_state s;
+    s.n_layer = llama_model_n_layer(model);
+    s.n_tok = n;
+    s.layers.resize(s.n_layer);
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) std::max(n, 256);
+    cp.n_batch = cp.n_ubatch = (uint32_t) std::max(n, 1);   // one run: every token of it in one table
+    cp.n_seq_max = 1;
+    cp.swa_full = true;       // window layers keep every cell too, so cell i holds token i in every layer
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.cb_eval = attn_cb;
+    cp.cb_eval_user_data = &s;
+    cp.no_perf = true;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) throw probe_error("attn: llama.cpp could not make the small context with flash attention off (out of memory?)");
+    llama_batch batch = llama_batch_init(n, 0, 1);
+    for (int k = 0; k < n; ++k) {
+        batch.token[k] = toks[k]; batch.pos[k] = k; batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0; batch.logits[k] = k == n - 1;
+    }
+    batch.n_tokens = n;
+    const auto d0 = std::chrono::steady_clock::now();
+    const int rc = llama_decode(ctx, batch);
+    llama_synchronize(ctx);
+    const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+    llama_batch_free(batch);
+    llama_free(ctx);
+    if (rc != 0) throw probe_error("attn: llama_decode failed");
+    if (!s.bad.empty()) throw probe_error("attn: " + s.bad);
+
+    std::string tj = "[";
+    for (int k = 0; k < n; ++k) tj += (k ? ", " : "") + token_json(vocab, toks[k], k);
+    tj += "]";
+    std::string lj = "[";
+    int seen = 0;
+    for (int il = 0; il < s.n_layer; ++il) {
+        const auto & L = s.layers[il];
+        lj += il ? ", " : "";
+        if (!L.seen) { lj += "{\"il\": " + std::to_string(il) + ", \"seen\": false}"; continue; }
+        ++seen;
+        std::string hj = "[";
+        for (int h = 0; h < L.n_head; ++h) {
+            hj += h ? ", [" : "[";
+            for (int c = 0; c < n; ++c) hj += (c ? "," : "") + jnum(L.w[(size_t) h * n + c], 4);
+            hj += "]";
+        }
+        hj += "]";
+        lj += "{\"il\": " + std::to_string(il) + ", \"seen\": true, \"n_head\": " + std::to_string(L.n_head) +
+              ", \"n_kv\": " + std::to_string(L.n_kv) + ", \"visible\": " + std::to_string(L.visible) +
+              ", \"first_visible\": " + std::to_string(L.first_visible) + ", \"mask_type\": " + json_str(L.mask_type) +
+              ", \"outside\": " + jnum(L.outside, 4) + ", \"sum_min\": " + jnum(L.sum_min, 6) + ", \"sum_max\": " +
+              jnum(L.sum_max, 6) + ", \"ran_on\": " + json_str(L.ran_on) + ", \"heads\": " + hj + "}";
+    }
+    lj += "]";
+    const std::string arch = meta(model, "general.architecture");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    emit("{\"event\": \"attn\", \"word\": " + std::to_string(word) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
+         ", \"tokens\": " + tj + ", \"n_layer\": " + std::to_string(s.n_layer) + ", \"layers_seen\": " + std::to_string(seen) +
+         ", \"extra_layers_seen\": " + std::to_string(s.extra) + ", \"n_swa\": " + std::to_string(llama_model_n_swa(model)) +
+         ", \"head_count\": " + json_str(meta(model, arch + ".attention.head_count")) + ", \"head_count_kv\": " +
+         json_str(meta(model, arch + ".attention.head_count_kv")) + ", \"sliding_window\": " +
+         json_str(meta(model, arch + ".attention.sliding_window")) + ", \"layers\": " + lj +
+         ", \"flash_attn\": \"off\", \"decode_ms\": " + jnum(decode_ms, 6) + ", \"attn_ms\": " + jnum(ms, 6) +
+         ", \"read_is\": \"kq_soft_max-<layer> (llama.cpp's attention without flash attention), row of the word, every "
+         "head; visible: cells its mask row leaves open; outside: the most any head gave to cells past the last token\"}");
+    emit("{\"event\": \"done\", \"reason\": \"attn\", \"watched\": false, \"text\": \"\", \"prompt_how\": " + json_str(how) +
+         ", \"prompt_tokens\": " + std::to_string(toks.size()) + ", \"reused_tokens\": 0}");
+}
+
 static std::string cmd_live(const args_t & a) {
     load_backends(a);
     plan_t plan;
@@ -1583,6 +1787,11 @@ static std::string cmd_live(const args_t & a) {
             const jval req = jr.value();
             if (req.k != jval::OBJ) throw probe_error("a request is one JSON object per line");
             if (const jval * q = req.get("quit"); q && q->b) break;
+            if (const jval * ja = req.get("attn")) {
+                if (ja->k != jval::OBJ) throw probe_error("\"attn\" is one JSON object");
+                attn_request(model, vocab, *ja, a);
+                continue;
+            }
             const jval * jm = req.get("max");
             const int max_new = jm ? (int) jm->n : 256;
             const jval * jt = req.get("temp");
@@ -1740,10 +1949,16 @@ static std::string cmd_live(const args_t & a) {
             llama_sampler_free(smpl);
             const int n_read = (int) (toks.size() - keep);
             st.passive = false;
+            // the notepad after this answer: cells sequence 0 holds, and the bytes llama.cpp would save for it
+            llama_memory_t mem_end = llama_get_memory(ctx);
+            const llama_pos pmin = llama_memory_seq_pos_min(mem_end, 0), pmax = llama_memory_seq_pos_max(mem_end, 0);
+            const size_t state_bytes = llama_state_seq_get_size(ctx, 0);
             emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"watched\": " + (plain ? "false" : "true") +
                  ", \"text\": " + json_str(out_text) +
                  ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
                  ", \"reused_tokens\": " + std::to_string(keep) +
+                 ", \"memory\": {\"pos_min\": " + std::to_string(pmin) + ", \"pos_max\": " + std::to_string(pmax) +
+                 ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"state_bytes\": " + std::to_string(state_bytes) + "}" +
                  ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(read_ms, 6) +
                  ", \"wall_ms\": " + jnum(read_wall, 6) + ", \"tok_s\": " + jnum(n_read ? n_read * 1000.0 / read_ms : 0, 6) +
                  "}, \"write\": {\"tokens\": " + std::to_string(written) + ", \"decode_ms\": " + jnum(write_ms, 6) +

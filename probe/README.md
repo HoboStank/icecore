@@ -174,7 +174,7 @@ Events:
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
     {"event": "done", "reason", "watched", "text", "prompt_how", "prompt_tokens", "reused_tokens",
-     "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
+     "memory": {"pos_min", "pos_max", "n_ctx", "state_bytes"}, "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
 
 - `experts` / `weights`: one list per layer, as in `trace` (`null` for a dense layer, and for the last layer of a
@@ -182,6 +182,9 @@ Events:
 - The prompt is read in pieces of n_ubatch with scores for the last token only, then each new token is one decode,
   like llama-server. The memory of the tokens a request shares with the last one is kept (`reused_tokens`), except
   for models whose memory cannot be rolled back.
+- `memory`: the notepad (KV cache and any running memory) after the answer. `pos_min` and `pos_max` are
+  `llama_memory_seq_pos_min/max` of sequence 0 (-1 when empty), `state_bytes` is `llama_state_seq_get_size(ctx, 0)`:
+  what llama.cpp would write to save this sequence (its notes, any running memory, and a little bookkeeping).
 - `--observe` defaults to `router` here. `out` (layer output sizes) costs a lot when reading a long prompt (below).
 - `decode_ms` is `llama_decode` plus synchronize only; `wall_ms` also counts scoring the next words, sampling and
   sending the lines.
@@ -199,6 +202,24 @@ Writing speeds are the mean of a 256-token and a 210-token (132 for 0.6B) answer
 the same answers, token for token, on all six requests. Watching the routers halves writing on the MoE model
 because the callback splits the graph at every layer's router (48 stops per token); a dense model has no routers
 to stop at.
+
+#### The look-back table: `{"attn": {"messages": [...] | "prompt": str, "think": false, "word": -1}}`
+
+One word's attention to every word before it, in every attention layer and every head (floor 5's room). `word` is a
+token index; a negative one counts from the end, and it must be one of the first 512 tokens. The probe runs the text once
+on a second, small context with flash attention off, since flash attention fuses the step and leaves no node to read.
+It also sets `swa_full` so that cell i is token i in every layer. It reads the word's row of each `kq_soft_max-<layer>`
+node, every head, through the eval callback. Live's own context and memory are not touched.
+
+    {"event": "attn", "word", "prompt_tokens", "tokens": [{"i", "id", "piece"}...], "n_layer", "layers_seen",
+     "layers": [{"il", "seen", "n_head", "n_kv", "visible", "first_visible", "mask_type", "outside", "sum_min",
+                 "sum_max", "ran_on", "heads": [[share per earlier token]...]}...], "decode_ms", "attn_ms", ...}
+    {"event": "done", "reason": "attn", ...}
+
+- `visible` / `first_visible`: the cells the word's mask row leaves open (fewer than the word's position in a window layer).
+- `outside`: the most any head gave to cells after the word. The mask makes it zero; it is sent so a page can check that.
+- `sum_min` / `sum_max`: each head's row sum. It is 1, unless the model keeps an attention sink.
+- The ready event's `probe.features` lists `attn`; the helper (`POST /api/live/attn`) checks it first.
 
 ### `weights -m MODEL -t TENSOR --rows i,j,...`
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),

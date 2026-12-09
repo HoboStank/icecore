@@ -9,6 +9,13 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
+  own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
+  memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.
+- **Floor 5, looking back** (attention), its own room in the building. Pick any word of the prompt and see how much
+  of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
+  on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
+  pointed out.
 - **Floor 2, the desk and the cellar** (loading and placement), its own room in the building. Every table of the
   model, layer by layer, coloured by where llama.cpp really put it once Live loaded it (the probe's `weights_on` now
   names every table under its place), how full each card is, and how much of one word's reading has to come from

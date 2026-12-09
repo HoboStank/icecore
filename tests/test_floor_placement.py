@@ -22,15 +22,15 @@ def test_in_build_order_and_registered():
 
 
 def test_the_probe_sends_every_table_by_place():
-    fn = lines("probe/icecore-probe.cpp", 925, 967)
+    fn = lines("probe/icecore-probe.cpp", 926, 968)
     assert fn.startswith("static std::string weights_json(")
     assert '\\"tables\\": {' in fn
     assert "web/src/floor_placement.js" in read("probe/README.md")
 
 
 def test_cited_lines_say_what_the_room_says():
-    assert lines("helper/icecore/live.py", 88, 88).startswith("def plan(")
-    assert '"weights_on"' in lines("helper/icecore/live.py", 376, 376) and '"devices"' in lines("helper/icecore/live.py", 376, 376)
+    assert lines("helper/icecore/live.py", 89, 89).startswith("def plan(")
+    assert '"weights_on"' in lines("helper/icecore/live.py", 415, 415) and '"devices"' in lines("helper/icecore/live.py", 415, 415)
     assert "`weights_on`" in lines("probe/README.md", 74, 74)
 
 
