@@ -66,13 +66,17 @@ function crumbs(r) {
     if (r.view === "neuron" && r.kind !== "experts") c.push([PART_LABEL[r.kind] || r.kind, `#/layer/${r.il}/part/${r.kind}`]);
     if (r.view === "neuron") c.push([`Neuron ${r.neuron}`, location.hash]);
   }
-  const top = { start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here" }[r.view];
+  if (r.view === "floor") {
+    const f = FLOORS[clamp(parseInt(r.parts[1] || "0", 10) || 0, 0, 11)];
+    c.splice(0, 1, ["The building", "#/building"], [`<span data-nonum="label">Floor ${f.n}</span>: ${esc(f.name)}`, location.hash]);
+  }
+  const top = { building: "The building", start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here" }[r.view];
   if (top) c.splice(0, 1, [top, "#/" + r.view]);
   // positions in the crumbs (layer 3, expert 12) are read from the file's tensor names
   $("#crumbs").innerHTML = `<span class="dim">You are here:</span> <span data-kind="read" data-tip="<b>Read from the model file</b><br>layer, expert and neuron numbers are positions in the file's tables">` +
     c.map(([t, h], i) => i === c.length - 1 ? `<span class="here">${t}</span>` : `<a href="${h}">${t}</a>`).join(`<span class="sep">›</span>`) +
     `</span>` + (["layer", "part", "expert", "neuron"].includes(r.view) ? `<span style="margin-left:auto" class="dim">zoom out: click a crumb or press Esc</span>` : "");
-  const mode = { start: "start", follow: "follow", storage: "storage", quiz: "quiz", project: "project", live: "live", help: "help" }[r.view] || "explore";
+  const mode = { building: "building", floor: "building", start: "start", follow: "follow", storage: "storage", quiz: "quiz", project: "project", live: "live", help: "help" }[r.view] || "explore";
   $$("#modes a").forEach(a => a.classList.toggle("on", a.dataset.mode === mode));
 }
 let CURRENT_ROUTE = null;
@@ -289,7 +293,7 @@ async function boot() {
   if (!M) M = buildModel(JSON.parse($("#demo-data").textContent), { demo: true });
   fillSwitcher();
   document.body.classList.toggle("demo", !API.online);
-  if (!location.hash) history.replaceState(null, "", API.online ? "#/start" : "#/model");
+  if (!location.hash) history.replaceState(null, "", "#/building");   // the building is the home screen
   render();
   lxBar();
 }

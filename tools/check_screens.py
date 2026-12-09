@@ -24,7 +24,7 @@ from check_real import find_browser  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 SIZES = [(1366, 768), (1536, 864), (1920, 1080)]
-SHOTS = ["start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
+SHOTS = ["building", "building/7", "floor/1", "floor/9", "start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
          "quiz"]
 
 

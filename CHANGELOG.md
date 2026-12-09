@@ -7,6 +7,15 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Added
+
+- **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
+  machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
+  model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
+  (floors not started are scaffolding), **Finished** shows every floor built. Click a floor to walk in: each floor
+  links to the pages that already show it and says what is not built yet. New floors plug in with one call
+  (`registerFloor`, `web/src/floors.js`).
+
 ## [1.1.0] - 2026-12-09
 
 Bigger models on smaller cards.
