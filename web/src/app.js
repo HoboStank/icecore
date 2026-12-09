@@ -66,7 +66,7 @@ function crumbs(r) {
     if (r.view === "neuron" && r.kind !== "experts") c.push([PART_LABEL[r.kind] || r.kind, `#/layer/${r.il}/part/${r.kind}`]);
     if (r.view === "neuron") c.push([`Neuron ${r.neuron}`, location.hash]);
   }
-  const top = { start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here" }[r.view];
+  const top = { start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here", dice: "The dice tray" }[r.view];
   if (top) c.splice(0, 1, [top, "#/" + r.view]);
   // positions in the crumbs (layer 3, expert 12) are read from the file's tensor names
   $("#crumbs").innerHTML = `<span class="dim">You are here:</span> <span data-kind="read" data-tip="<b>Read from the model file</b><br>layer, expert and neuron numbers are positions in the file's tables">` +

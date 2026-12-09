@@ -33,6 +33,8 @@ SPEED_TOKENS = 64
 MIN_SPEED_TOKENS = 16         # fewer written tokens than this: the speed is not given (too short to mean much)
 KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; older ones are read from disk
 TERMINAL = ("done", "error")
+DICE_ROLLS_MAX = 2000         # throws of the die per dice-tray request
+DICE_TIMEOUT = 120
 
 # llama-fit-params' arguments that Live understands, and the probe's name for each
 _FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
@@ -221,6 +223,9 @@ class Session:
         if body.get("temp"):
             req["temp"] = float(body["temp"])
             req["seed"] = int(body.get("seed", 1))
+            for k, conv in (("top_k", int), ("top_p", float)):    # the chain's cuts (the probe's own default: 40, 0.95)
+                if body.get(k) is not None:
+                    req[k] = conv(body[k])
         if body.get("messages"):
             req["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
             question = next((m["content"] for m in reversed(req["messages"]) if m["role"] == "user"), "")
@@ -255,6 +260,48 @@ class Session:
             self.phase = "writing"
             self._send(run)
         return {"answer": aid, "meta": meta}
+
+    def dice(self, body, timeout=DICE_TIMEOUT):
+        """The dice tray: llama.cpp's sampler chain, one sampler at a time, on the model's scores for the word after this
+        prompt (probe request `dice`, see probe/README.md). Waits for the probe's answer and returns it; nothing is kept
+        on disk. The prompt stays in the engine's memory, so the next dice or answer on the same words reads only the
+        last one again."""
+        d = {"think": bool(body.get("think", False)), "top_k": int(body.get("top_k", 40)),
+             "top_p": float(body.get("top_p", 0.95)), "temp": float(body.get("temp", 0.8)), "seed": int(body.get("seed", 1)),
+             "rolls": max(0, min(int(body.get("rolls", 1)), DICE_ROLLS_MAX)), "show": max(1, min(int(body.get("show", 200)), 2000)),
+             "beyond": max(0, min(int(body.get("beyond", 12)), 200))}
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        else:
+            raise LiveError("the dice tray needs messages or a prompt")
+        run = _Run("dice", {"dice": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            probe_info = (self.ready or {}).get("probe") or {}
+            if "dice" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the dice tray, which needs icecore-probe 1.1.0 or newer"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the dice tray took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the dice tray failed")
+        dice = next((e for e in events if e.get("event") == "dice"), None)
+        if dice is None:
+            raise LiveError("the engine sent no dice")
+        return {"dice": dice, "done": last, "model": dict(self.model or {}), "probe": probe_info}
 
     def follow(self, aid, start=0, wait=15.0):
         """Yield (index, event) from `start` as the events arrive, None every `wait` seconds while there are none,

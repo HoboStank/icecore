@@ -81,7 +81,9 @@ entry; without the helper it says what Live needs.
 POST /api/live/on      {id, args?}   a job: fit calculator (-c 8192) -> probe loads -> speed runs -> ready
 POST /api/live/off                   stops the process; answers {process_gone, pid, exit_code, state}
 GET  /api/live/state                 phase: off | loading | measuring | ready | writing | crashed; speeds; engine
-POST /api/live/ask     {messages | prompt, max, think, temp, seed, top}   409 unless ready; {answer: id, meta}
+POST /api/live/ask     {messages | prompt, max, think, temp, seed, top_k, top_p, top}   409 unless ready; {answer: id, meta}
+POST /api/live/dice    {messages | prompt, think, top_k, top_p, temp, seed, rolls}   409 unless ready; the dice tray:
+                                     {dice, done, model, probe}, nothing kept (probe request `dice`, probe/README.md)
 GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the probe's own JSON line, then "end";
                                      the browser's EventSource resumes after Last-Event-ID by itself
 GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file
@@ -96,6 +98,24 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
   (`engine`: the probe's build, its devices, `n_expert`) and both speeds (`speeds`), so a replay with Live off can
   say so; `index.jsonl` (the list) leaves those two out.
 - If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).
+
+### Floor 7, the dice tray (web/src/floor_sampling.js)
+- `#/dice` (and room 7 of the cutaway building through `registerFloor`, when `floors.js` is there). Needs Live on for
+  the open model; otherwise it offers the same switch. Every dial move asks `POST /api/live/dice` again (one request at
+  a time; a move meanwhile asks once more when it is back). The prompt stays in the engine's memory, so a dial move
+  reads one token again.
+- The tray: one row per word top-k kept (14 shown, the rest summed), the next words past top-k's cut, and the rest of
+  the vocabulary in one row. Columns: the model's chance (`p_vocab`, measured), after top-k (`p_vocab / mass_top_k`,
+  worked), after top-p (top-p's own `p_topk` and its running sum, the cut line where it stopped), after temperature
+  (`p_final`, the die's own chance; the outline is the share before temperature, worked).
+- The die: a strip of slices as wide as `p_final`. "Roll" asks for one more throw: the probe throws all of them again
+  from the seed (`DT.rolls`, at most 2000), so the same seed and dials always give the same throws, and moving a dial
+  shows the same die numbers landing on new slices. The needle stands at the die's own number `u` when the probe
+  could reproduce it, else in the middle of the slice it hit.
+- The tally: landed counts against chance × rolls. "Live today": llama.cpp's greedy pick, and "Write the answer both
+  ways": two real answers through `/api/live/ask` (greedy, then the dials and seed), with the words where the die did
+  not take the top word lit (rank from the previous step's `next`).
+- `DT_SRC` cites the lines the page's claims rest on; `tests/test_dice.py` checks they still say it.
 
 ### Live on Explore (web/src/live_explore.js)
 - The Live switch sits in the top bar. On: `POST /api/live/on` for the open model, then the dock (a footer under the
