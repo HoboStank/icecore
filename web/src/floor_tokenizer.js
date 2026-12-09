@@ -9,7 +9,7 @@ const TK = { el: null, text: null, special: true, res: null, busy: false, err: "
 const TK_SRC = {
   cmd: "probe/icecore-probe.cpp:616 (cmd_tokenize: llama_tokenize with the model's vocabulary, llama-tokenize's defaults)",
   check: "probe/check_tokenize.py (the probe's cut checked id for id against llama-tokenize)",
-  route: "helper/icecore/api.py:288-294 (POST /api/tokenize)",
+  route: "helper/icecore/api.py:295-301 (POST /api/tokenize)",
 };
 const TK_COLORS = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)", "var(--exp)", "var(--full)"];
 const tkVis = s => esc(s).replace(/ /g, `<span class="tp-sp">·</span>`).replace(/\n/g, "↵").replace(/\t/g, "⇥");

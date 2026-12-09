@@ -35,7 +35,7 @@ def test_cited_lines_say_what_the_room_says():
     assert "LLAMA_FLASH_ATTN_TYPE_DISABLED" in lines("probe/icecore-probe.cpp", 1625, 1625)
     assert "cp.swa_full = true" in lines("probe/icecore-probe.cpp", 1624, 1624)
     assert "ATTN_MAX_TOKENS = 512" in lines("probe/icecore-probe.cpp", 1489, 1489)
-    assert "def attn(" in lines("helper/icecore/live.py", 299, 299)
+    assert "def attn(" in lines("helper/icecore/live.py", 305, 305)
     assert '"/api/live/attn"' in lines("helper/icecore/api.py", 241, 241)
 
 

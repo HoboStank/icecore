@@ -34,6 +34,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   writing a word is made of). A speed-limit bar divides the bytes one word reads, where Live really put each table,
   by those speeds, with Live's measured speed as a dot under it. New probe command `roads`, helper job
   `POST /api/roads`, and `tables_on` in Live's ready event.
+- **Floor 8, the counter** (`#/floor/8`). Reading speed and writing speed, measured apart in the loaded model:
+  your prompt read and answered with every `llama_decode` call timed and laid end to end, and one text read in
+  pieces of 1 to n_ubatch words per call, which shows why a trip that carries many words costs barely more than one
+  that carries a single word. New Live request `speed` (icecore-probe 1.2.0) and `POST /api/live/speed`.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands

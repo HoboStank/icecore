@@ -23,7 +23,7 @@ const AT_SRC = {
   noFlash: "probe/icecore-probe.cpp:1625 (flash attention fuses this step, so it is switched off for this run only)",
   swaFull: "probe/icecore-probe.cpp:1624 (window layers keep every cell, so cell i is word i in every layer)",
   maxTok: "probe/icecore-probe.cpp:1489 (the word must be one of the first 512 tokens)",
-  helper: "helper/icecore/live.py:299 and helper/icecore/api.py:241 (POST /api/live/attn)",
+  helper: "helper/icecore/live.py:305 and helper/icecore/api.py:241 (POST /api/live/attn)",
 };
 const atHow = "llama.cpp's own share on this PC: kq_soft_max, read by icecore-probe's attn request";
 

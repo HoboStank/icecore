@@ -61,7 +61,7 @@
 #ifndef ICECORE_LLAMA_BUILD
 #define ICECORE_LLAMA_BUILD "unknown"
 #endif
-#define ICECORE_PROBE_VERSION "1.1.0"
+#define ICECORE_PROBE_VERSION "1.2.0"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -486,7 +486,7 @@ static std::string devices_json() {
 static std::string probe_json() {
     return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
            "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD +
-           "\", \"features\": [\"attn\"]}";   // live requests this probe knows beyond 1.1.0's
+           "\", \"features\": [\"attn\", \"speed\"]}";   // live requests this probe knows beyond 1.1.0's
 }
 
 static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
@@ -1682,6 +1682,186 @@ static void attn_request(llama_model * model, const llama_vocab * vocab, const j
          ", \"prompt_tokens\": " + std::to_string(toks.size()) + ", \"reused_tokens\": 0}");
 }
 
+// ------------------------------------------------------------------ the counter (floor 8)
+// Live's request {"speed": {...}}: reading speed and writing speed, measured apart, in the loaded process. Both are the
+// same call, llama_decode; the only difference is how many tokens go into one call. So it measures:
+//   sweep: one text of N tokens read again and again from an empty memory, each time cut into pieces of a different size
+//          (1 token per call up to n_ubatch per call). Scores are asked for the last token only, as when Live reads.
+//   serve: one prompt read the way Live reads it (pieces of n_ubatch), then up to `max` tokens written, greedy, one
+//          llama_decode per token, each call timed on its own.
+// Every time is llama_decode plus llama_synchronize, from std::chrono::steady_clock. The callback, when there is one,
+// asks for nothing meanwhile (as for "watch": false). The memory is emptied before and after.
+// Emits {"event": "speed", ...}, then {"event": "done", "reason": "speed"}.
+static std::string speed_render(llama_model * model, const llama_vocab * vocab, const jval & sp, std::string & how) {
+    if (const jval * msgs = sp.get("messages")) {
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+        std::vector<std::string> roles, contents;
+        for (auto & m : msgs->a) {
+            const jval * r = m.get("role");
+            const jval * c = m.get("content");
+            if (!r || !c) throw probe_error("each message needs role and content");
+            roles.push_back(r->s);
+            contents.push_back(c->s);
+        }
+        std::vector<llama_chat_message> cm;
+        size_t total = 0;
+        for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+        std::vector<char> buf(total * 2 + 4096);
+        int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        if (n > (int) buf.size()) {
+            buf.resize(n + 1);
+            n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        }
+        if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+        std::string text(buf.data(), n);
+        how = "llama_chat_apply_template";
+        const jval * jth = sp.get("think");
+        if (!(jth && jth->b)) {   // thinking off, as Live does it
+            const auto tt = tokenize(vocab, "<think>", false, true);
+            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                text += "<think>\n\n</think>\n\n";
+                how += " + empty <think></think> (thinking off)";
+            }
+        }
+        return text;
+    }
+    if (const jval * p = sp.get("prompt")) { how = "as given"; return p->s; }
+    throw probe_error("speed needs \"messages\" or \"prompt\"");
+}
+
+static void speed_run(llama_model * model, llama_context * ctx, llama_batch & batch, const jval & sp, int n_ctx,
+                      int n_ubatch) {
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    llama_memory_t mem = llama_get_memory(ctx);
+    using clk = std::chrono::steady_clock;
+    // one timed llama_decode of toks[i, i + n) at positions i.., scores for the last token of toks only
+    auto call = [&](const std::vector<llama_token> & toks, size_t i, int n) -> double {
+        batch.n_tokens = n;
+        for (int k = 0; k < n; ++k) {
+            batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+            batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+            batch.logits[k] = i + k == toks.size() - 1;
+        }
+        const auto d0 = clk::now();
+        if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed in the speed run");
+        llama_synchronize(ctx);
+        return std::chrono::duration<double, std::milli>(clk::now() - d0).count();
+    };
+    // the whole text, from an empty memory, in pieces of `size`: the time of each call
+    auto read_all = [&](const std::vector<llama_token> & toks, int size) {
+        llama_memory_clear(mem, true);
+        std::vector<double> ms;
+        for (size_t i = 0; i < toks.size(); i += size) ms.push_back(call(toks, i, (int) std::min<size_t>(size, toks.size() - i)));
+        return ms;
+    };
+    auto list = [](const std::vector<double> & v) {
+        std::string o = "[";
+        for (size_t k = 0; k < v.size(); ++k) o += (k ? ", " : "") + jnum(v[k], 5);
+        return o + "]";
+    };
+    auto sum = [](const std::vector<double> & v) { double t = 0; for (double x : v) t += x; return t; };
+
+    // ---- sweep ----
+    std::string sweep = "null";
+    if (const jval * jw = sp.get("sweep")) {
+        const jval * jt = jw->get("text");
+        if (!jt || jt->s.empty()) throw probe_error("speed.sweep needs \"text\"");
+        const jval * jn = jw->get("tokens");
+        const int want = jn ? (int) jn->n : 256;
+        if (want < 2 || want > n_ctx - 1) throw probe_error(fmt("speed.sweep.tokens must be 2 to %d", n_ctx - 1));
+        std::vector<llama_token> toks = tokenize(vocab, jt->s, true, false);
+        if (toks.empty()) throw probe_error("the sweep text gave no tokens");
+        while ((int) toks.size() < want) {   // the text again, until there are enough tokens
+            const auto more = tokenize(vocab, jt->s, false, false);
+            toks.insert(toks.end(), more.begin(), more.end());
+        }
+        toks.resize(want);
+        std::vector<int> sizes;
+        if (const jval * js = jw->get("sizes")) for (auto & v : js->a) sizes.push_back((int) v.n);
+        if (sizes.empty()) for (int s = 1; s <= n_ubatch; s *= 2) sizes.push_back(s);
+        for (int & s : sizes) s = std::max(1, std::min({ s, n_ubatch, want }));
+        std::sort(sizes.begin(), sizes.end());
+        sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+        if (sizes.size() > 16) throw probe_error("speed.sweep.sizes: at most 16 sizes");
+        const jval * jr = jw->get("repeat");
+        const int reps = jr ? std::max(1, std::min(3, (int) jr->n)) : 1;
+        const auto w0 = clk::now();
+        read_all(toks, sizes.back());   // warm-up, not counted: the first calls set up the kernels and buffers
+        const double warm = std::chrono::duration<double, std::milli>(clk::now() - w0).count();
+        std::string runs;
+        for (int s : sizes) {
+            std::string rep_ms;
+            std::vector<double> best;
+            double best_t = INFINITY;
+            for (int r = 0; r < reps; ++r) {
+                const auto ms = read_all(toks, s);
+                const double t = sum(ms);
+                rep_ms += (r ? ", " : "") + jnum(t, 6);
+                if (t < best_t) { best_t = t; best = ms; }
+            }
+            runs += std::string(runs.empty() ? "" : ", ") + "{\"size\": " + std::to_string(s) + ", \"calls\": " +
+                    std::to_string(best.size()) + ", \"decode_ms\": " + jnum(best_t, 6) + ", \"tok_s\": " +
+                    jnum(want * 1000.0 / best_t, 6) + ", \"repeats_ms\": [" + rep_ms + "], \"call_ms\": " + list(best) + "}";
+        }
+        std::string ids = "[";
+        for (int k = 0; k < std::min(want, 24); ++k) ids += (k ? ", " : "") + token_json(vocab, toks[k]);
+        sweep = "{\"tokens\": " + std::to_string(want) + ", \"first_tokens\": " + ids + "], \"repeat\": " +
+                std::to_string(reps) + ", \"kept\": \"the fastest of the repeats\", \"warmup_ms\": " + jnum(warm, 6) +
+                ", \"runs\": [" + runs + "]}";
+    }
+
+    // ---- serve: read the prompt as Live does, then write, one call per token ----
+    std::string serve = "null";
+    if (sp.get("messages") || sp.get("prompt")) {
+        std::string how;
+        const std::string text = speed_render(model, vocab, sp, how);
+        const auto toks = tokenize(vocab, text, true, true);
+        if (toks.empty()) throw probe_error("the prompt gave no tokens");
+        const jval * jm = sp.get("max");
+        const int max_new = jm ? std::max(1, std::min(1024, (int) jm->n)) : 64;
+        if ((int) toks.size() + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; the context holds %d", toks.size(), n_ctx));
+        const auto read_ms = read_all(toks, n_ubatch);
+        llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+        std::vector<double> write_ms;
+        std::string words = "[", reason = "max";
+        std::vector<llama_token> one(1);
+        int pos = (int) toks.size();
+        llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+        try {
+            while (true) {
+                if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                if ((int) write_ms.size() >= max_new) { reason = "max"; break; }
+                if (pos + 1 > n_ctx) { reason = "context full"; break; }
+                batch.n_tokens = 1;
+                batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                const auto d0 = clk::now();
+                if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while writing (speed run)");
+                llama_synchronize(ctx);
+                write_ms.push_back(std::chrono::duration<double, std::milli>(clk::now() - d0).count());
+                words += (write_ms.size() > 1 ? ", " : "") + token_json(vocab, tok);
+                tok = llama_sampler_sample(smpl, ctx, -1);
+                ++pos;
+            }
+        } catch (...) { llama_sampler_free(smpl); throw; }
+        llama_sampler_free(smpl);
+        const double rt = sum(read_ms), wt = sum(write_ms);
+        serve = "{\"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
+                ", \"read\": {\"tokens\": " + std::to_string(toks.size()) + ", \"calls\": " + std::to_string(read_ms.size()) +
+                ", \"decode_ms\": " + jnum(rt, 6) + ", \"tok_s\": " + jnum(toks.size() * 1000.0 / rt, 6) +
+                ", \"call_ms\": " + list(read_ms) + "}, \"write\": {\"tokens\": " + std::to_string(write_ms.size()) +
+                ", \"decode_ms\": " + jnum(wt, 6) + ", \"tok_s\": " + jnum(write_ms.empty() ? 0 : write_ms.size() * 1000.0 / wt, 6) +
+                ", \"call_ms\": " + list(write_ms) + ", \"words\": " + words + "]}, \"reason\": " + json_str(reason) + "}";
+    }
+    llama_memory_clear(mem, true);
+    emit("{\"event\": \"speed\", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"n_ctx\": " + std::to_string(n_ctx) +
+         ", \"sweep\": " + sweep + ", \"serve\": " + serve + ", \"timing_is\": \"llama_decode plus llama_synchronize per call, "
+         "std::chrono::steady_clock, the callback asking for nothing; scores for the last token of a read only, and for "
+         "every written token\"}");
+    emit("{\"event\": \"done\", \"reason\": \"speed\"}");
+}
+
 static std::string cmd_live(const args_t & a) {
     load_backends(a);
     plan_t plan;
@@ -1810,6 +1990,13 @@ static std::string cmd_live(const args_t & a) {
             const jval req = jr.value();
             if (req.k != jval::OBJ) throw probe_error("a request is one JSON object per line");
             if (const jval * q = req.get("quit"); q && q->b) break;
+            if (const jval * jsp = req.get("speed")) {   // floor 8: reading and writing speed, measured apart
+                st.passive = !a.plain;
+                cached.clear();                            // the speed run empties the memory
+                try { speed_run(model, ctx, batch, *jsp, n_ctx, n_ubatch); } catch (...) { st.passive = false; throw; }
+                st.passive = false;
+                continue;
+            }
             if (const jval * ja = req.get("attn")) {
                 if (ja->k != jval::OBJ) throw probe_error("\"attn\" is one JSON object");
                 attn_request(model, vocab, *ja, a);

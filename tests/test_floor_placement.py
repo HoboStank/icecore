@@ -29,8 +29,8 @@ def test_the_probe_sends_every_table_by_place():
 
 
 def test_cited_lines_say_what_the_room_says():
-    assert lines("helper/icecore/live.py", 89, 89).startswith("def plan(")
-    assert '"weights_on"' in lines("helper/icecore/live.py", 415, 415) and '"devices"' in lines("helper/icecore/live.py", 415, 415)
+    assert lines("helper/icecore/live.py", 95, 95).startswith("def plan(")
+    assert '"weights_on"' in lines("helper/icecore/live.py", 471, 471) and '"devices"' in lines("helper/icecore/live.py", 471, 471)
     assert "`weights_on`" in lines("probe/README.md", 107, 107)
 
 
