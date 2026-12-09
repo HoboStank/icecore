@@ -24,6 +24,8 @@ MUST = {
     "The write loop, one word per decode": "llama_decode(ctx, batch)",
     "Reading and writing, timed apart": "static void speed_run(",
     "Watching never changes the answer": "identical",
+    "The adapter loaded and turned up, in llama.cpp": "llama_adapter_lora_init(model",
+    "What Live reports after each step": "state_bytes",
 }
 
 
