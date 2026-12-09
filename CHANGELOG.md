@@ -7,6 +7,10 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+## [1.2.0] - not released yet (test version: 1.2.0rc1)
+
+The building: a new home screen that draws local AI as twelve floors, and rooms of their own for eight of them.
+
 ### Added
 
 - **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
