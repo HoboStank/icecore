@@ -63,7 +63,7 @@ const tkHow = "llama.cpp's tokenizer on this PC, through icecore-probe's tokeniz
 function tkDraw() {
   const el = TK.el, r = TK.res; if (!el || !r) return;
   const main = r.texts[0], toks = main.tokens;
-  $("#tk-bricks", el).innerHTML = toks.map((t, i) => `<span class="tk-b" data-i="${i}" style="--c:${TK_COLORS[i % TK_COLORS.length]}"
+  $("#tk-bricks", el).innerHTML = toks.map((t, i) => `<span class="tk-b" data-nonum="word" data-i="${i}" style="--c:${TK_COLORS[i % TK_COLORS.length]}"
       data-tip="${esc(`<b>brick ${i + 1}</b><br>number ${t.id} in the vocabulary${t.piece_hex ? "<br>part of a character: bytes " + t.piece_hex : ""}<br>${tkHow}`)}">${t.piece_hex ? "◦" : tkVis(t.piece) || "∅"}</span>`).join("");
   $("#tk-ids", el).innerHTML = `<span class="dim">what the model gets:</span> ` + toks.map((t, i) => `<span class="tk-id" data-i="${i}" style="--c:${TK_COLORS[i % TK_COLORS.length]}">${ms(String(t.id), "this brick's number, " + tkHow)}</span>`).join(" ");
   const hl = i => $$("[data-i]", el).forEach(x => x.classList.toggle("hl", +x.dataset.i === i));
@@ -77,7 +77,7 @@ function tkDraw() {
     <tr><th>Start brick added</th><td data-nonum="label">${r.settings && r.settings.add_bos ? "yes: the file asks for one" : "no: the file doesn't ask for one"}</td></tr></table>
     <p class="dim tp-small">Found in the code: <code>${esc(TK_SRC.cmd)}</code>; <code>${esc(TK_SRC.check)}</code>; <code>${esc(TK_SRC.route)}</code>.</p>`;
   $("#tk-vars", el).innerHTML = `<div class="tp-h">Same word, different bricks</div>` + r.texts.slice(1).map(x => `<div class="tk-var">
-      <span class="tk-vt"><code>${tkVis(x.text)}</code></span><span class="tk-vb">${x.tokens.map((t, i) => `<i style="--c:${TK_COLORS[i % TK_COLORS.length]}">${t.piece_hex ? "◦" : tkVis(t.piece)}</i>`).join("")}</span>
+      <span class="tk-vt" data-nonum="word"><code>${tkVis(x.text)}</code></span><span class="tk-vb">${x.tokens.map((t, i) => `<i data-nonum="word" style="--c:${TK_COLORS[i % TK_COLORS.length]}">${t.piece_hex ? "◦" : tkVis(t.piece)}</i>`).join("")}</span>
       <span class="tk-vn">${ms(fmt(x.n_tokens), tkHow)}</span></div>`).join("") +
     `<p class="dim tp-small">A leading space, capitals or a doubled word change the cut. Numbers are often cut digit by digit or in short groups, which is one reason sums are hard for a model.</p>`;
 }

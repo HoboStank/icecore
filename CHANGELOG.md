@@ -9,6 +9,11 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 3, the envelope** (the chat template) and **floor 4, numbered bricks** (the tokenizer), each its own room in
+  the building. Floor 3: what you typed next to what the model really reads, thinking on and off, the marker tokens,
+  and which of llama.cpp's built-in templates wrote it (llama.cpp doesn't run the file's own template text; the room
+  shows that text too). Floor 4: your text cut into bricks with their numbers, and the same word written a few ways,
+  each cut by llama.cpp. New: icecore-probe `chat`, and `POST /api/chat` and `POST /api/tokenize` in the helper.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands

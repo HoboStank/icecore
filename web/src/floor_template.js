@@ -35,7 +35,7 @@ function templateRoom(el) {
     <div class="tp-grid">
       <div class="card"><div class="tp-h">What the model reads <span class="dim">your words in gold, the template's in blue</span>
         <span class="tp-tog"><button data-t="0" class="${TP.think ? "" : "on"}">thinking off</button><button data-t="1" class="${TP.think ? "on" : ""}">thinking on</button></span></div>
-        <pre id="tp-env" class="tp-env"></pre><div id="tp-toks" class="tp-toks"></div></div>
+        <pre id="tp-env" class="tp-env" data-nonum="word"></pre><div id="tp-toks" class="tp-toks"></div></div>
       <div><div class="card" id="tp-count"></div><div class="card" id="tp-tmpl"></div></div>
     </div>`;
   const go = () => { TP.q = $("#tp-q", el).value; tpFetch(); };
@@ -69,7 +69,7 @@ function tpDraw() {
   const R = r.renders.find(x => x.think === TP.think) || r.renders[0], other = r.renders.find(x => x !== R);
   $("#tp-env", el).innerHTML = tpParts(R.text, r.q).map(p => `<span class="${p.mine ? "tp-mine" : "tp-tmpl"}">${tpVis(p.t)}</span>`).join("");
   // the same envelope as bricks: special (control) tokens stand out
-  $("#tp-toks", el).innerHTML = R.tokens.map(t => `<span class="tp-tok a-${esc(t.attr)}" data-tip="${esc(`token ${t.id}: ${t.attr === "control" ? "a control token: one brick the model reads as a marker, never as letters" : t.attr}`)}">${t.piece_hex ? "◦" : tpVis(t.piece) || "∅"}</span>`).join("");
+  $("#tp-toks", el).innerHTML = R.tokens.map(t => `<span class="tp-tok a-${esc(t.attr)}" data-nonum="word" data-tip="${esc(`token ${t.id}: ${t.attr === "control" ? "a control token: one brick the model reads as a marker, never as letters" : t.attr}`)}">${t.piece_hex ? "◦" : tpVis(t.piece) || "∅"}</span>`).join("");
   const how = "llama.cpp's tokenizer on this PC, through icecore-probe's chat command (" + TP_SRC.chat + ")";
   const ctl = R.tokens.filter(t => t.attr === "control").length;
   $("#tp-count", el).innerHTML = `<div class="tp-h">What the envelope costs</div>
@@ -82,7 +82,7 @@ function tpDraw() {
     </table>
     <p class="dim tp-small">${r.think_token ? `This model has a one-token <code>&lt;think&gt;</code>. With thinking off, Live adds an empty think block, so the model
       starts its answer straight away (<code>${esc(TP_SRC.live)}</code>).` : `This model has no one-token <code>&lt;think&gt;</code>, so thinking on and off give the same envelope.`}
-      Every word of the envelope costs notepad space (<a href="#/floor/6">floor 6</a>), like your own words do.</p>`;
+      Every word of the envelope costs notepad space (<a href="#/floor/6" data-nonum="label">floor 6</a>), like your own words do.</p>`;
   const fileT = r.file_template;
   $("#tp-tmpl", el).innerHTML = `<div class="tp-h">Whose template?</div>
     <p>The file carries its own template: ${rd(fmt(r.template_chars), "length of tokenizer.chat_template, as llama.cpp read it from the file")} characters of Jinja.

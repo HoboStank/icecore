@@ -60,6 +60,21 @@ When llama.cpp itself gives up (ggml's `GGML_ABORT`, for example on a CUDA error
 `memory`; `other`), `"why"` (a few plain words) and `"engine_error"` (llama.cpp's own words). In `live` it is the last
 event: `{"event": "error", "fatal": true, ...}`.
 
+### `chat -m MODEL --file REQUEST.json`
+The chat template at work (floor 3's room). REQUEST is `{"messages": [{"role", "content"}...]}`. Only the vocabulary
+is loaded, not the weights. The messages are rendered twice, thinking on and off, by the same steps as a Live request:
+`llama_chat_apply_template` with the file's template, then the empty think block for thinking off when `<think>` is one
+special token. Each render is cut into tokens as Live does. It also lists every built-in llama.cpp template that gives
+exactly the same text: llama.cpp recognises the file's template and writes the envelope with its own built-in copy, so
+it does not run the file's Jinja text.
+
+    {"ok", "command": "chat", "probe", "model", "arch", "n_vocab", "add_bos", "think_token", "template_chars",
+     "builtin_same": [name...], "same_as",
+     "renders": [{"think": true|false, "text", "how", "n_tokens", "tokens": [{"id", "piece", ("piece_hex"), "attr"}]}]}
+
+`attr` is `control`, `user_defined`, `byte`, `unknown` or `normal`. The helper serves it as `POST /api/chat` and adds
+`file_template`, the file's own template text.
+
 ### `tokenize -m MODEL (-p TEXT | --file FILE)`
 The model's own tokenizer with **`llama-tokenize`'s defaults**: BOS added when the model's `add_bos` flag asks for
 it, special tokens parsed (`<|im_start|>` becomes one token), and `\n`-style escapes processed. `--no-bos`,
