@@ -9,6 +9,12 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
+  machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
+  model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
+  (floors not started are scaffolding), **Finished** shows every floor built. Click a floor to walk in: each floor
+  links to the pages that already show it and says what is not built yet. New floors plug in with one call
+  (`registerFloor`, `web/src/floors.js`).
 - The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi. The app itself has not changed.
 
 ## [1.0.1] - 2026-12-08

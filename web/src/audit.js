@@ -23,7 +23,7 @@ function auditView(name) {
 async function runAudit() {
   const L0 = M.layers[0];
   const exL = M.layers.findIndex(L => L.ffn === "experts");
-  const routes = ["#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
+  const routes = ["#/building", ...FLOORS.map(f => `#/building/${f.n}`), ...FLOORS.map(f => `#/floor/${f.n}`), "#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
     ...M.layers.slice(0, 4).map(L => `#/layer/${L.il}`),
     ...[...new Set(M.layers.flatMap(L => L.partKeys.map(k => `#/layer/${L.il}/part/${k}`)))].slice(0, 40),
     ...(exL >= 0 ? [`#/layer/${exL}/expert/3`, `#/layer/${exL}/expert/3/neuron/0`] : [`#/layer/0/neuron/ffn/0`]),
