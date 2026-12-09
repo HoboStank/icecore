@@ -26,9 +26,9 @@ def test_in_build_order_and_registered():
 
 
 def test_cited_lines_say_what_the_rooms_say():
-    assert lines("probe/icecore-probe.cpp", 3151, 3151).startswith("static std::string cmd_chat(")
-    assert lines("probe/icecore-probe.cpp", 3221, 3221) == "}"
-    assert "llama_chat_builtin_templates" in lines("probe/icecore-probe.cpp", 3182, 3187)
+    assert lines("probe/icecore-probe.cpp", 3334, 3334).startswith("static std::string cmd_chat(")
+    assert lines("probe/icecore-probe.cpp", 3404, 3404) == "}"
+    assert "llama_chat_builtin_templates" in lines("probe/icecore-probe.cpp", 3365, 3370)
     live = lines("probe/icecore-probe.cpp", 2324, 2344)
     assert "llama_chat_apply_template" in live and '<think>\\n\\n</think>\\n\\n' in live
     assert lines("probe/icecore-probe.cpp", 617, 617).startswith("static std::string cmd_tokenize(")
