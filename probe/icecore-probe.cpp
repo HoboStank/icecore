@@ -6,6 +6,8 @@
 //   icecore-probe live     -m MODEL [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [--observe router[,out]]
 //                          [--no-callback] (requests on stdin)
 //   icecore-probe devices  (every device llama.cpp finds, with its PCI bus id)
+//   icecore-probe roads    [--type q4_K] [--mib 512] [--threads N] [--backend CUDA]   (no model: how fast each device
+//                          reads its memory, and each card's link, timed with one table times one column)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   icecore-probe check    [--backend CUDA] [--seconds N] [--why FILE]   (no model: can this build compute on the card?)
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
@@ -143,7 +145,8 @@ static std::string jnum(double v, int digits = 9) {
 
 struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
-    std::string backend, why, ot;
+    std::string backend, why, ot, type;
+    int mib = 512;
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0, seconds = 120;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
     bool all_outputs = false, plain = false, no_check = false, observe_set = false;
@@ -177,7 +180,7 @@ static int to_int(const std::string & opt, const std::string & v) {
 
 static args_t parse_args(const std::vector<std::string> & a) {
     args_t r;
-    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights, check or devices (see probe/README.md)");
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights, check, devices or roads (see probe/README.md)");
     r.cmd = a[1];
     for (size_t i = 2; i < a.size(); ++i) {
         const std::string & o = a[i];
@@ -203,6 +206,8 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "-fa" || o == "--flash-attn") r.fa = val();
         else if (o == "--backend") r.backend = val();
         else if (o == "--seconds") r.seconds = to_int(o, val());
+        else if (o == "--type") r.type = val();
+        else if (o == "--mib") r.mib = to_int(o, val());
         else if (o == "--why") r.why = val();
         else if (o == "--chat") r.chat = true;
         else if (o == "--no-bos") r.no_bos = true;
@@ -960,6 +965,20 @@ static std::string weights_json(const trace_state & s, const plan_t & plan) {
     return o + "}, \"not_as_planned\": [" + wrong + "]}}";
 }
 
+// Which place holds each table the graph uses: {"CUDA0": [names], "CPU": [names]} (place = buffer type, as in
+// weights_json). With it a page can add up the bytes one word reads on each device. "null" when nothing was observed.
+static std::string tables_on_json(const trace_state & s) {
+    if (s.weights.empty()) return "null";
+    std::map<std::string, std::string> lists;
+    for (const auto & w : s.weights) {
+        std::string & l = lists[where(w.second)];
+        l += (l.empty() ? "" : ", ") + json_str(w.first);
+    }
+    std::string o = "{", sep;
+    for (const auto & l : lists) { o += sep + json_str(l.first) + ": [" + l.second + "]"; sep = ", "; }
+    return o + "}";
+}
+
 // How llama-server b13019 cuts a prompt into decode calls (tools/server/server-context.cpp): batches of up to n_batch
 // tokens, and, when the model's memory cannot be rolled back (recurrent or hybrid layers) or it uses sliding-window
 // attention, the last 4 + n_ubatch and the last 4 tokens end a batch, so a checkpoint can be saved there. llama.cpp
@@ -1536,7 +1555,8 @@ static std::string cmd_live(const args_t & a) {
          json_str(a.ot) + ", \"n_ctx\": " +
          std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"flash_attn\": \"" + a.fa +
          "\", \"callback\": " + (a.plain ? "false" : "true") + ", \"observe\": " + json_str(a.plain ? "" : observe) +
-         "}, \"devices\": " + devices_json() + ", \"weights_on\": " + weights_json(st, plan) + ", \"load_ms\": " +
+         "}, \"devices\": " + devices_json() + ", \"weights_on\": " + weights_json(st, plan) +
+         ", \"tables_on\": " + tables_on_json(st) + ", \"load_ms\": " +
          jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + "}");
 
     // one step's picks: per layer the expert ids (null where llama.cpp did not run the router for this token),
@@ -1931,6 +1951,177 @@ static std::string cmd_check(const args_t & a) {
     return "{\"ok\": true, \"command\": \"check\", \"probe\": " + probe_json() + ", \"devices\": [" + list + "]}\n";
 }
 
+// ------------------------------------------------------------------ roads
+//
+// How fast each device reads its own memory, timed with the operation that writing one word is made of: a big weight
+// table times one word's numbers (ggml_mul_mat with a single column, as in every layer of a decode step). The table is
+// of the type given (--type, the model's own), filled with real quantized rows (ggml_quantize_chunk) repeated to the
+// size asked for, so the kernel is the one llama.cpp picks for that type. The time is from ggml_backend_graph_compute,
+// which waits for the device to finish (ggml_backend_synchronize). For each card, the link (PCIe) is timed too: the
+// table is carried over with ggml_backend_tensor_set and read back with ggml_backend_tensor_get, from normal memory.
+// Nothing here is a number from a spec sheet: every speed is bytes moved / time measured, on this PC.
+
+struct road_t { size_t bytes = 0; int runs = 0, threads = 0; double best_ms = 0, median_ms = 0; std::string error; };
+
+static std::string road_json(const road_t & r) {
+    if (!r.error.empty()) return "{\"error\": " + json_str(r.error) + "}";
+    const double gb = (double) r.bytes / 1e9;
+    return "{\"bytes\": " + std::to_string(r.bytes) + ", \"runs\": " + std::to_string(r.runs) +
+           (r.threads ? ", \"threads\": " + std::to_string(r.threads) : std::string()) +
+           ", \"best_ms\": " + jnum(r.best_ms, 6) + ", \"median_ms\": " + jnum(r.median_ms, 6) +
+           ", \"gb_s_best\": " + jnum(gb / (r.best_ms / 1000.0), 5) + ", \"gb_s_median\": " + jnum(gb / (r.median_ms / 1000.0), 5) + "}";
+}
+
+static void road_times(road_t & r, const std::vector<double> & ms) {
+    std::vector<double> s = ms;
+    std::sort(s.begin(), s.end());
+    r.runs = (int) s.size();
+    r.best_ms = s.front();
+    r.median_ms = s.size() % 2 ? s[s.size() / 2] : (s[s.size() / 2 - 1] + s[s.size() / 2]) / 2;
+}
+
+// one table of `rows` rows of real quantized numbers, repeated: the first 64 rows are quantized for real, the rest copies
+static std::vector<uint8_t> road_rows(ggml_type type, int64_t k, int64_t rows) {
+    const int64_t n0 = std::min<int64_t>(64, rows);
+    std::vector<float> f((size_t) (k * n0));
+    for (size_t i = 0; i < f.size(); ++i) f[i] = (float) (std::sin(0.013 * (double) i) * std::cos(0.0007 * (double) i));
+    const size_t rb = ggml_row_size(type, k);
+    std::vector<uint8_t> one(rb * (size_t) n0);
+    ggml_quantize_chunk(type, f.data(), one.data(), 0, n0, k, nullptr);
+    return one;
+}
+
+// the read road of one device: a `bytes`-sized table of `type`, times one column, timed `want_ms` long (5 runs at least)
+static road_t road_read(ggml_backend_dev_t dev, ggml_type type, size_t bytes, int threads, road_t * to_card,
+                        road_t * from_card) {
+    road_t r;
+    const int64_t k = 4096;                                   // a row of 4096 numbers: a common width, a whole number of blocks
+    const size_t rb = ggml_row_size(type, k);
+    const int64_t rows = std::max<int64_t>(64, (int64_t) (bytes / rb));
+    ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
+    if (!be) { r.error = "llama.cpp could not start on it"; return r; }
+    if (threads > 0) {
+        auto set_threads = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(
+            ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads");
+        if (set_threads) set_threads(be, threads); else threads = 0;
+    }
+    ggml_init_params ip = { ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true };
+    ggml_context * ctx = ggml_init(ip);
+    ggml_tensor * w = ggml_new_tensor_2d(ctx, type, k, rows);
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, 1);
+    ggml_tensor * y = ggml_mul_mat(ctx, w, x);
+    ggml_cgraph * g = ggml_new_graph(ctx);
+    ggml_build_forward_expand(g, y);
+    auto done = [&]() { ggml_free(ctx); ggml_backend_free(be); };
+    if (!ggml_backend_dev_supports_op(dev, y)) { done(); r.error = std::string("it has no kernel for ") + ggml_type_name(type) + " times one column"; return r; }
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
+    if (!buf) { done(); r.error = "its memory is too full for the test table"; return r; }
+    const bool card = ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    {   // fill: 64 real rows, copied in pieces of up to 64 MiB (each piece carried over the link to a card)
+        const std::vector<uint8_t> one = road_rows(type, k, rows);
+        const size_t piece_rows = std::max<size_t>(one.size() / rb, (64u << 20) / rb / (one.size() / rb) * (one.size() / rb));
+        std::vector<uint8_t> piece(piece_rows * rb);
+        for (size_t o = 0; o < piece.size(); o += one.size()) memcpy(piece.data() + o, one.data(), std::min(one.size(), piece.size() - o));
+        const size_t total = ggml_nbytes(w);
+        ggml_backend_synchronize(be);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t o = 0; o < total; o += piece.size()) ggml_backend_tensor_set(w, piece.data(), o, std::min(piece.size(), total - o));
+        ggml_backend_synchronize(be);
+        const double up = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (card && to_card) { to_card->bytes = total; road_times(*to_card, { up }); }
+        if (card && from_card) {               // read back: the same pieces, three times
+            std::vector<double> t;
+            for (int rep = 0; rep < 3; ++rep) {
+                const auto t1 = std::chrono::steady_clock::now();
+                for (size_t o = 0; o < total; o += piece.size()) ggml_backend_tensor_get(w, piece.data(), o, std::min(piece.size(), total - o));
+                t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+            }
+            from_card->bytes = total; road_times(*from_card, t);
+        }
+        std::vector<float> xv((size_t) k);
+        for (int64_t i = 0; i < k; ++i) xv[(size_t) i] = (float) std::cos(0.05 * (double) i);
+        ggml_backend_tensor_set(x, xv.data(), 0, ggml_nbytes(x));
+    }
+    std::vector<double> t;
+    double spent = 0;
+    ggml_status st = GGML_STATUS_SUCCESS;
+    for (int rep = 0; rep < 2 && st == GGML_STATUS_SUCCESS; ++rep) st = ggml_backend_graph_compute(be, g);   // warm-up
+    while (st == GGML_STATUS_SUCCESS && (t.size() < 5 || (spent < 1000 && t.size() < 200))) {
+        const auto t0 = std::chrono::steady_clock::now();
+        st = ggml_backend_graph_compute(be, g);
+        const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        t.push_back(m);
+        spent += m;
+    }
+    if (st != GGML_STATUS_SUCCESS) r.error = "llama.cpp could not finish the test on it";
+    else { r.bytes = ggml_nbytes(w); r.threads = threads; road_times(r, t); }
+    ggml_backend_buffer_free(buf);
+    done();
+    return r;
+}
+
+static ggml_type type_by_name(const std::string & name) {
+    std::string want = name;
+    for (char & c : want) c = (char) tolower((unsigned char) c);
+    for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+        const char * n = ggml_type_name((ggml_type) i);
+        if (!n || ggml_get_type_traits((ggml_type) i)->blck_size == 0) continue;
+        std::string have = n;
+        for (char & c : have) c = (char) tolower((unsigned char) c);
+        if (have == want) return (ggml_type) i;
+    }
+    throw probe_error("roads: no ggml type called '" + name + "'");
+}
+
+static std::string cmd_roads(const args_t & a) {
+    load_backends(a);
+    ggml_type type = type_by_name(a.type.empty() ? "q4_K" : a.type);
+    std::string type_note;
+    if (ggml_quantize_requires_imatrix(type) || 4096 % ggml_blck_size(type) != 0) {
+        type_note = std::string(ggml_type_name(type)) + " needs an importance matrix to be made, so q4_K was timed instead";
+        type = GGML_TYPE_Q4_K;
+    }
+    const size_t want = (size_t) std::max(64, a.mib) << 20;
+    // the threads a llama.cpp context uses when nobody sets them (Live sets none): llama_context_default_params
+    const int live_threads = (int) llama_context_default_params().n_threads;
+    const int all_threads = (int) std::thread::hardware_concurrency();
+    std::string list;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const auto type_d = ggml_backend_dev_type(d);
+        if (type_d == GGML_BACKEND_DEVICE_TYPE_ACCEL) continue;
+        const std::string reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(d));
+        if (!a.backend.empty() && reg != a.backend && type_d != GGML_BACKEND_DEVICE_TYPE_CPU) continue;
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        size_t bytes = want;
+        if (fr && fr / 4 < bytes) bytes = fr / 4;            // never more than a quarter of what is free
+        std::string o = "{\"name\": " + json_str(ggml_backend_dev_name(d)) + ", \"description\": " +
+                        json_str(ggml_backend_dev_description(d)) + ", \"type\": \"" + dev_type_name(type_d) +
+                        "\", \"backend\": " + json_str(reg) + ", \"memory_free_bytes\": " + std::to_string(fr);
+        if (bytes < (64u << 20)) {
+            o += ", \"read\": {\"error\": \"less than 64 MiB of its memory is free\"}}";
+        } else if (type_d == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            const int n1 = a.threads > 0 ? a.threads : live_threads;
+            o += ", \"read\": " + road_json(road_read(d, type, bytes, n1, nullptr, nullptr));
+            if (all_threads > 0 && all_threads != n1)
+                o += ", \"read_all_threads\": " + road_json(road_read(d, type, bytes, all_threads, nullptr, nullptr));
+            o += "}";
+        } else {
+            road_t up, down;
+            const road_t r = road_read(d, type, bytes, 0, &up, &down);
+            o += ", \"read\": " + road_json(r);
+            if (r.error.empty()) o += ", \"link\": {\"to_card\": " + road_json(up) + ", \"from_card\": " + road_json(down) + "}";
+            o += "}";
+        }
+        list += (list.empty() ? "" : ", ") + o;
+    }
+    return "{\"ok\": true, \"command\": \"roads\", \"probe\": " + probe_json() + ", \"type\": " +
+           json_str(ggml_type_name(type)) + (type_note.empty() ? "" : ", \"type_note\": " + json_str(type_note)) +
+           ", \"row_values\": 4096, \"live_threads\": " + std::to_string(live_threads) + ", \"all_threads\": " +
+           std::to_string(all_threads) + ", \"devices\": [" + list + "]}\n";
+}
+
 // ------------------------------------------------------------------ devices
 
 static std::string cmd_devices(const args_t & a) {
@@ -1952,7 +2143,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"roads\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -1970,7 +2161,8 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "weights") o = cmd_weights(a);
         else if (a.cmd == "check") o = cmd_check(a);
         else if (a.cmd == "devices") o = cmd_devices(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights, check or devices");
+        else if (a.cmd == "roads") o = cmd_roads(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights, check, devices or roads");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);
