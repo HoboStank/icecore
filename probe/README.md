@@ -183,6 +183,31 @@ Events:
 - `decode_ms` is `llama_decode` plus synchronize only; `wall_ms` also counts scoring the next words, sampling and
   sending the lines.
 
+The counter (floor 8): `{"speed": {...}}` times reading and writing apart, in the loaded process. Both are the same
+call, `llama_decode`; only the number of tokens in one call differs. The `ready` event's `probe.features` lists
+`"speed"` from icecore-probe 1.2.0.
+
+    {"speed": {"sweep": {"text", "tokens": 256, "repeat": 1, ("sizes": [1, 2, ...])},
+               "messages" | "prompt", "max": 64, "think": false}}
+
+- `sweep`: the text (repeated until there are `tokens` tokens) read from an empty memory in pieces of each size, 1,
+  2, 4 ... n_ubatch by default, with scores for the last token only. One warm-up pass first, not counted; the
+  fastest of `repeat` passes is kept.
+- `messages` / `prompt`: read the way Live reads (pieces of n_ubatch), then up to `max` tokens written greedily, one
+  `llama_decode` each, every call timed on its own.
+- Every time is `llama_decode` plus `llama_synchronize`, from `std::chrono::steady_clock`; the callback asks for
+  nothing meanwhile. The memory is emptied before and after, so the next answer reads its whole prompt again.
+
+Answer:
+
+    {"event": "speed", "n_ubatch", "n_ctx", "timing_is",
+     "sweep": {"tokens", "first_tokens", "repeat", "kept", "warmup_ms",
+               "runs": [{"size", "calls", "decode_ms", "tok_s", "repeats_ms", "call_ms"}]},
+     "serve": {"prompt_how", "prompt_tokens", "reason",
+               "read": {"tokens", "calls", "decode_ms", "tok_s", "call_ms"},
+               "write": {"tokens", "decode_ms", "tok_s", "call_ms", "words"}}}
+    {"event": "done", "reason": "speed"}
+
 What watching costs (RTX 5090, CUDA, b13019, `-c 4096`, greedy, 6 Dec 2026; tokens per second, decode only):
 
 | | Qwen3 30B A3B Q4_K_M writing | reading 1738 tokens | Qwen3 0.6B Q8_0 writing | reading 1738 tokens |
