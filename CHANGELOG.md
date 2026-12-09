@@ -9,6 +9,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 5, looking back** (attention), its own room in the building. Pick any word of the prompt and see how much
+  of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
+  on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
+  pointed out.
 - **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
   machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
   model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
