@@ -33,6 +33,12 @@ SPEED_TOKENS = 64
 MIN_SPEED_TOKENS = 16         # fewer written tokens than this: the speed is not given (too short to mean much)
 KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; older ones are read from disk
 TERMINAL = ("done", "error")
+# floor 8, the counter (probe request `speed`): the text read again and again in pieces of different sizes
+COUNTER_TEXT = ("Ice floats because it is less dense than the water under it. When water freezes, its molecules lock into an "
+                "open lattice held apart by hydrogen bonds, so the same mass takes up more room. ")
+COUNTER_TOKENS = (16, 2048, 256)  # the sweep's length: least, most, usual
+COUNTER_MAX = 256                 # tokens written in the serve part, at most
+COUNTER_TIMEOUT = 600
 
 # llama-fit-params' arguments that Live understands, and the probe's name for each
 _FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
@@ -294,6 +300,56 @@ class Session:
             self.phase = "writing"
             self._send(run)
         return {"answer": aid, "meta": meta}
+
+    def speed(self, body, timeout=COUNTER_TIMEOUT):
+        """Floor 8, the counter: reading speed and writing speed measured apart (probe request `speed`, see
+        probe/README.md). sweep: one text of `tokens` tokens read from an empty memory in pieces of 1, 2, 4 ... n_ubatch
+        tokens per llama_decode. serve: the prompt (or messages) read as Live reads it, then up to `max` tokens written,
+        each llama_decode timed on its own. Waits for the probe and returns its event; nothing is kept on disk. The
+        engine's memory is emptied, so the next answer reads its whole prompt again."""
+        lo, hi, usual = COUNTER_TOKENS
+        d = {"think": bool(body.get("think", False)), "max": max(1, min(int(body.get("max", 64)), COUNTER_MAX))}
+        if body.get("sweep", True):
+            sw = {"text": COUNTER_TEXT, "tokens": max(lo, min(int(body.get("tokens", usual)), hi)),
+                  "repeat": max(1, min(int(body.get("repeat", 2)), 3))}
+            if isinstance(body.get("sizes"), list):
+                sw["sizes"] = [max(1, int(x)) for x in body["sizes"][:16]]
+            d["sweep"] = sw
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        elif "sweep" not in d:
+            raise LiveError("the counter needs messages, a prompt or the sweep")
+        run = _Run("speed", {"speed": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            r = self.ready or {}
+            probe_info = r.get("probe") or {}
+            if "speed" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the counter, which needs icecore-probe 1.2.0 or newer"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the speed run took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the speed run failed")
+        sp = next((e for e in events if e.get("event") == "speed"), None)
+        if sp is None:
+            raise LiveError("the engine sent no speeds")
+        return {"speed": sp, "model": dict(self.model or {}), "probe": probe_info, "settings": r.get("settings"),
+                "devices": r.get("devices"), "weights_on": {"places": (r.get("weights_on") or {}).get("places")},
+                "measured_at": _now(), "speeds": self.speeds}
 
     def follow(self, aid, start=0, wait=15.0):
         """Yield (index, event) from `start` as the events arrive, None every `wait` seconds while there are none,
