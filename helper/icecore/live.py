@@ -35,18 +35,47 @@ KEEP_IN_MEMORY = 4            # recent answers whose events stay in memory; olde
 TERMINAL = ("done", "error")
 DICE_ROLLS_MAX = 2000         # throws of the die per dice-tray request
 DICE_TIMEOUT = 120
+ATTN_TIMEOUT = 120
+# floor 8, the counter (probe request `speed`): the text read again and again in pieces of different sizes
+COUNTER_TEXT = ("Ice floats because it is less dense than the water under it. When water freezes, its molecules lock into an "
+                "open lattice held apart by hydrogen bonds, so the same mass takes up more room. ")
+COUNTER_TOKENS = (16, 2048, 256)  # the sweep's length: least, most, usual
+COUNTER_MAX = 256                 # tokens written in the serve part, at most
+COUNTER_TIMEOUT = 600
 
 # llama-fit-params' arguments that Live understands, and the probe's name for each
 _FIT_FLAGS = {"-c": "-c", "--ctx-size": "-c", "-ngl": "-ngl", "--n-gpu-layers": "-ngl", "--gpu-layers": "-ngl",
-              "--n-cpu-moe": "--n-cpu-moe", "-ncmoe": "--n-cpu-moe", "-fa": "-fa", "--flash-attn": "-fa"}
+              "--n-cpu-moe": "--n-cpu-moe", "-ncmoe": "--n-cpu-moe", "-fa": "-fa", "--flash-attn": "-fa",
+              "-ot": "-ot", "--override-tensor": "-ot"}      # which tables stay in normal memory: passed on unchanged
+_SEVERAL_CARDS = ("-ts", "--tensor-split")
 
 
 class LiveError(RuntimeError):
     """Shown on the page in plain words."""
 
 
+class NoPlan(LiveError):
+    """The fit calculator gave no settings. card: it had found a graphics card to plan for."""
+
+    def __init__(self, said, card):
+        super().__init__(said)
+        self.card = card
+
+
+def _stop_on_several_cards(argv):
+    """A plan that spreads the model over several cards: say so, and how to give icecore one card."""
+    for i, a in enumerate(argv):
+        if a in _SEVERAL_CARDS:
+            raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and icecore "
+                            "can't follow such a plan yet. Let it use one card: close icecore, set CUDA_VISIBLE_DEVICES=0 "
+                            "(NVIDIA build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first "
+                            "card, 1 the second. What doesn't fit on that card then stays in normal memory."
+                            % " ".join(argv[i:i + 2]))
+
+
 def settings_from_fit(argv):
     """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments)."""
+    _stop_on_several_cards(argv)
     out, i, unknown = {}, 0, []
     while i < len(argv):
         a = argv[i]
@@ -57,10 +86,32 @@ def settings_from_fit(argv):
             unknown.append(a)
             i += 1
     if unknown:
-        raise LiveError("llama.cpp's fit calculator chose settings Live can't use yet: " + " ".join(unknown))
+        raise LiveError("llama.cpp's fit calculator chose settings icecore can't use yet: " + " ".join(unknown) + ". Use the "
+                        "llama.cpp that icecore installs (not another one through ICECORE_LLAMA_DIR), or try a smaller "
+                        "file of this model.")
     if out.get("-ngl") in ("-1", "all", "auto"):
         out["-ngl"] = "999"   # every layer on the card
     return out
+
+
+def plan(home, lib, model_path, ctx):
+    """Where this model goes on this machine right now: the one way to decide it, for Live and for Follow one word.
+    -> (the probe's arguments, what the fit calculator said). Stops in plain words when there is no plan to follow."""
+    from . import fit
+    f = fit.fit_now(lib, model_path, extra_args=("-c", str(ctx)))
+    if not f["ok"]:
+        if f.get("why"):
+            raise NoPlan(f["why"], card=False)
+        said = " ".join(f.get("notes", [])[-2:])
+        raise NoPlan("llama.cpp's fit calculator found no settings that fit on this PC right now%s. Close other programs "
+                     "that use the graphics card, or try a smaller file of this model." % (" (%s)" % said if said else ""),
+                     card=bool(f.get("devices")))
+    args = settings_from_fit(f["argv"])
+    if "-ot" in args and not probe_mod.knows_plans(home, lib):
+        raise LiveError("this model is bigger than the free memory of the graphics card, and this icecore-probe is older than "
+                        "this icecore: it can't split a model yet. Close icecore and start it again with its start file, "
+                        "which fetches the right icecore-probe.")
+    return args, {"argv": f["argv"], "notes": f.get("notes", [])[-3:]}
 
 
 def _now():
@@ -121,13 +172,7 @@ class Session:
                 raise LiveError(str(e)) from None
             fit_used = None
             if args is None:
-                from . import fit
-                f = fit.fit(lib, model_path, extra_args=("-c", str(CTX)))
-                if not f["ok"]:
-                    raise LiveError("llama.cpp's fit calculator found no settings that fit: " +
-                                    " ".join(f.get("notes", [])[-2:]))
-                args = settings_from_fit(f["argv"])
-                fit_used = {"argv": f["argv"], "notes": f.get("notes", [])[-3:]}
+                args, fit_used = plan(self.home, lib, model_path, CTX)
             args = dict(args)
             args.setdefault("-c", str(CTX))
             cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib]
@@ -247,7 +292,8 @@ class Session:
             # where it ran and both speeds, so a replay with Live off can still say so (kept in the answer's own file)
             r = self.ready or {}
             meta["engine"] = {"probe": r.get("probe"), "devices": r.get("devices"),
-                              "n_expert": (r.get("model") or {}).get("n_expert")}
+                              "n_expert": (r.get("model") or {}).get("n_expert"),
+                              "weights_on": {"places": (r.get("weights_on") or {}).get("places")}}
             meta["speeds"] = self.speeds
             os.makedirs(self.dir, exist_ok=True)
             run.file = os.path.join(self.dir, aid + ".jsonl")
@@ -260,6 +306,94 @@ class Session:
             self.phase = "writing"
             self._send(run)
         return {"answer": aid, "meta": meta}
+
+    def attn(self, body, timeout=ATTN_TIMEOUT):
+        """The look-back table: one word's share of attention to every word before it, in every attention layer and
+        head (probe request `attn`, see probe/icecore-probe.cpp attn_request). It runs on a second, small context with
+        flash attention off; Live's own context and memory are not touched. Waits for the answer; nothing is kept on disk."""
+        d = {"think": bool(body.get("think", False)), "word": int(body.get("word", -1))}
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        else:
+            raise LiveError("the look-back table needs messages or a prompt")
+        run = _Run("attn", {"attn": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            probe_info = (self.ready or {}).get("probe") or {}
+            if "attn" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the look-back table; rebuild icecore-probe"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the look-back table took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the look-back table failed")
+        attn = next((e for e in events if e.get("event") == "attn"), None)
+        if attn is None:
+            raise LiveError("the engine sent no look-back table")
+        return {"attn": attn, "done": last, "model": dict(self.model or {}), "probe": probe_info}
+
+    def speed(self, body, timeout=COUNTER_TIMEOUT):
+        """Floor 8, the counter: reading speed and writing speed measured apart (probe request `speed`, see
+        probe/README.md). sweep: one text of `tokens` tokens read from an empty memory in pieces of 1, 2, 4 ... n_ubatch
+        tokens per llama_decode. serve: the prompt (or messages) read as Live reads it, then up to `max` tokens written,
+        each llama_decode timed on its own. Waits for the probe and returns its event; nothing is kept on disk. The
+        engine's memory is emptied, so the next answer reads its whole prompt again."""
+        lo, hi, usual = COUNTER_TOKENS
+        d = {"think": bool(body.get("think", False)), "max": max(1, min(int(body.get("max", 64)), COUNTER_MAX))}
+        if body.get("sweep", True):
+            sw = {"text": COUNTER_TEXT, "tokens": max(lo, min(int(body.get("tokens", usual)), hi)),
+                  "repeat": max(1, min(int(body.get("repeat", 2)), 3))}
+            if isinstance(body.get("sizes"), list):
+                sw["sizes"] = [max(1, int(x)) for x in body["sizes"][:16]]
+            d["sweep"] = sw
+        if body.get("messages"):
+            d["messages"] = [{"role": str(m["role"]), "content": str(m["content"])} for m in body["messages"]]
+        elif body.get("prompt") is not None:
+            d["prompt"] = str(body["prompt"])
+        elif "sweep" not in d:
+            raise LiveError("the counter needs messages, a prompt or the sweep")
+        run = _Run("speed", {"speed": d})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            r = self.ready or {}
+            probe_info = r.get("probe") or {}
+            if "speed" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) is older than the counter, which needs icecore-probe 1.2 or newer"
+                                % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("the speed run took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "the speed run failed")
+        sp = next((e for e in events if e.get("event") == "speed"), None)
+        if sp is None:
+            raise LiveError("the engine sent no speeds")
+        return {"speed": sp, "model": dict(self.model or {}), "probe": probe_info, "settings": r.get("settings"),
+                "devices": r.get("devices"), "weights_on": {"places": (r.get("weights_on") or {}).get("places")},
+                "measured_at": _now(), "speeds": self.speeds}
 
     def dice(self, body, timeout=DICE_TIMEOUT):
         """The dice tray: llama.cpp's sampler chain, one sampler at a time, on the model's scores for the word after this
@@ -285,7 +419,7 @@ class Session:
                                                                                                 "Live is not running"))
             probe_info = (self.ready or {}).get("probe") or {}
             if "dice" not in (probe_info.get("features") or []):
-                raise LiveError("this icecore-probe (%s) is older than the dice tray, which needs icecore-probe 1.1.0 or newer"
+                raise LiveError("this icecore-probe (%s) is older than the dice tray, which needs icecore-probe 1.2 or newer"
                                 % (probe_info.get("version") or "unknown version"))
             self.phase = "writing"
             self._send(run)
@@ -381,7 +515,7 @@ class Session:
                   "pid": proc.pid if proc is not None and proc.poll() is None else None,
                   "answer": self.cur.meta.get("id") if self.cur is not None and self.cur.kind == "answer" else None}
             if self.ready:
-                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "load_ms")}
+                st["engine"] = {k: self.ready.get(k) for k in ("probe", "model", "settings", "devices", "weights_on", "tables_on", "load_ms")}
         if self.phase in ("crashed",):
             st["log_tail"] = self._tail(8)
         return st

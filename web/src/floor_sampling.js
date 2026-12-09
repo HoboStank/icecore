@@ -26,12 +26,12 @@ const DT_COLORS = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)", "var(--ex
 const dtColor = i => DT_COLORS[i % DT_COLORS.length];
 // where each fact was found, so every claim on this page can be checked in the code
 const DT_SRC = {
-  liveAsk: "web/src/live_explore.js:213",           // lxSend: /api/live/ask with no temp
-  helperTemp: "helper/icecore/live.py:223-228",      // ask() passes temp (and top_k, top_p) on only when sent
-  probeTemp: "probe/icecore-probe.cpp:1767-1768",   // the probe's default temp is 0
-  probeGreedy: "probe/icecore-probe.cpp:1795",      // temp 0: the greedy sampler, no die
-  probeChain: "probe/icecore-probe.cpp:1794-1801",  // top-k, top-p, temp, dist
-  probeDice: "probe/icecore-probe.cpp:1574-1751",   // the dice request: the same samplers one at a time
+  liveAsk: "web/src/live_explore.js:216",           // lxSend: /api/live/ask with no temp
+  helperTemp: "helper/icecore/live.py:268-273",      // ask() passes temp (and top_k, top_p) on only when sent
+  probeTemp: "probe/icecore-probe.cpp:2291-2292",   // the probe's default temp is 0
+  probeGreedy: "probe/icecore-probe.cpp:2405",      // temp 0: the greedy sampler, no die
+  probeChain: "probe/icecore-probe.cpp:2404-2411",  // top-k, top-p, temp, dist
+  probeDice: "probe/icecore-probe.cpp:2086-2263",   // the dice request: the same samplers one at a time
   llamaDefaults: "llama.cpp b13019 common/common.h:237-243",
   llamaDist: "llama.cpp b13019 src/llama-sampler.cpp:1157-1229",
   llamaTopP: "llama.cpp b13019 src/llama-sampler.cpp:1556-1609",

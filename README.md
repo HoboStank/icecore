@@ -22,8 +22,8 @@ is shown, and the parts icecore can't explain yet say so.
 *The 6 minute tutorial: setting it up from scratch and every page (mp4, 40 MB: click to download it). The voice is
 a clone of mine, made locally on my PC. It still needs a touch-up, so bear with me; the captions are correct.*
 
-> Status: version 1.0.1, which fixes bugs in the first release. Windows and Linux. Mac comes later. It has been tested on
-> two PCs so far, so see "Tested so far" below, and please tell us how it goes on yours.
+> Status: version 1.1.0, which runs bigger models on smaller cards. Windows and Linux. Mac comes later. Only a few PCs have
+> tried icecore so far, so see "Tested so far" below, and please tell us how it goes on yours.
 
 ## Start it
 
@@ -71,16 +71,25 @@ window, delete that folder and the icecore shortcut on your desktop (on Linux al
 
 ## Tested so far
 
-icecore is new and has been tested on two PCs:
+icecore is new and has been tested properly on two PCs:
 
 - Windows 11 with an NVIDIA RTX 5090: llama.cpp's CUDA, Vulkan and CPU builds, and the CUDA and CPU builds in Ubuntu
   24.04 under WSL. Models from 7 families opened, loaded and answered: Llama, Qwen 2 / 2.5, Qwen 3, the Qwen 3 mixture
   of experts, Gemma 3, Phi and Qwen4.
-- A tester's Linux PC (Ubuntu 26.04) with a Quadro RTX 4000, on version 1.0.0: the Vulkan and CPU builds worked, the CUDA
-  build crashed on the first word (issue #4). That is why 1.0.1 tests the CUDA build on your card before using it.
+- A tester's Linux PC (Ubuntu 26.04) with three Quadro RTX 4000 cards (8 GB each), one card at a time: the Vulkan and CPU
+  builds worked, the CUDA build crashed on the first word (issue #4). That is why icecore tests the CUDA build on your card
+  before using it.
 
-Known limit: for a model much bigger than your card's memory, llama.cpp's fit calculator can choose settings that Live
-can't use yet. Live then says so and doesn't start (issue #5).
+On a third PC, an Ubuntu server with an RTX 3060, icecore 1.0.1 didn't find the card and used the CPU build. We don't know
+why yet (issue #6).
+
+New in 1.1: a model that is bigger than your card's memory is split between the card and normal memory, the way llama.cpp's
+fit calculator plans it, for Live and for Follow one word. The test version of 1.1 did that on one of those 8 GB cards with
+Qwen3 30B A3B (a 14.7 GB file): about 10 tokens a second with Live off, and 8 to 9 with Live on. It also worked with an
+18.6 GB file on the RTX 5090 told to use only about 7 GB.
+
+Known limit: with several cards, the fit calculator can spread a model over them. icecore can't follow such a plan yet. It
+then tells you how to use one card.
 
 Not tested yet, and where you can help:
 
@@ -118,7 +127,8 @@ Live makes the model write more slowly. To show you each router's choice, the en
 every word, so icecore can read what it picked. The answer is word for word the same either way. The bar at the
 bottom shows both speeds, measured on your PC when you switch Live on. On an RTX 5090, Qwen3 30B A3B (48 routers)
 wrote about 345 tokens a second with Live off and about 190 with Live on; a small model without experts slowed
-down by only 2 to 4%. Switching Live off unloads the model.
+down by only 2 to 4%. A model that is partly in normal memory writes more slowly, with Live on or off. Switching Live off
+unloads the model.
 
 ## Help make it better
 

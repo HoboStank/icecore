@@ -66,13 +66,17 @@ function crumbs(r) {
     if (r.view === "neuron" && r.kind !== "experts") c.push([PART_LABEL[r.kind] || r.kind, `#/layer/${r.il}/part/${r.kind}`]);
     if (r.view === "neuron") c.push([`Neuron ${r.neuron}`, location.hash]);
   }
-  const top = { start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here", dice: "The dice tray" }[r.view];
+  if (r.view === "floor") {
+    const f = FLOORS[clamp(parseInt(r.parts[1] || "0", 10) || 0, 0, 11)];
+    c.splice(0, 1, ["The building", "#/building"], [`<span data-nonum="label">Floor ${f.n}</span>: ${esc(f.name)}`, location.hash]);
+  }
+  const top = { building: "The building", start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here", dice: "The dice tray" }[r.view];
   if (top) c.splice(0, 1, [top, "#/" + r.view]);
   // positions in the crumbs (layer 3, expert 12) are read from the file's tensor names
   $("#crumbs").innerHTML = `<span class="dim">You are here:</span> <span data-kind="read" data-tip="<b>Read from the model file</b><br>layer, expert and neuron numbers are positions in the file's tables">` +
     c.map(([t, h], i) => i === c.length - 1 ? `<span class="here">${t}</span>` : `<a href="${h}">${t}</a>`).join(`<span class="sep">›</span>`) +
     `</span>` + (["layer", "part", "expert", "neuron"].includes(r.view) ? `<span style="margin-left:auto" class="dim">zoom out: click a crumb or press Esc</span>` : "");
-  const mode = { start: "start", follow: "follow", storage: "storage", quiz: "quiz", project: "project", live: "live", help: "help" }[r.view] || "explore";
+  const mode = { building: "building", floor: "building", start: "start", follow: "follow", storage: "storage", quiz: "quiz", project: "project", live: "live", help: "help" }[r.view] || "explore";
   $$("#modes a").forEach(a => a.classList.toggle("on", a.dataset.mode === mode));
 }
 let CURRENT_ROUTE = null;
@@ -130,9 +134,15 @@ function fitPane() {
     fitPane();
   }
 }
+// the top bar with a font wider than Windows' own: if "Start here" fell to a second line, use less space (.tight)
+function fitBar(bar = $("#topbar")) {
+  const first = $(".brand", bar), last = $("#help-link", bar);
+  bar.classList.remove("tight");
+  bar.classList.toggle("tight", last.offsetTop > first.offsetTop + first.offsetHeight);
+}
 function fitSoon() {
   clearTimeout(FIT.timer);
-  FIT.timer = setTimeout(() => { fitPane(); fitInfo(); }, 60);
+  FIT.timer = setTimeout(() => { fitBar(); fitPane(); fitInfo(); }, 60);
 }
 window.addEventListener("resize", () => { FIT.zoom = 1; $("#dock").classList.remove("compact"); fitSoon(); });
 new MutationObserver(() => fitSoon()).observe($("#stage"), { childList: true, subtree: true });
@@ -228,16 +238,19 @@ function fillSwitcher() {
     return;
   }
   const ms = (STATE.models && STATE.models.models) || [];
-  sel.innerHTML = ms.map(m => `<option value="${esc(m.id)}"${m.id === STATE.modelId ? " selected" : ""}>${esc(modelLabel(m))}</option>`).join("") ||
+  // none of them is open (it could not be read, or the list never came): say what the page really shows
+  const example = !STATE.modelId && (ms.length || !STATE.models) ? `<option value="" selected disabled>${esc(M.name)} (built-in example)</option>` : "";
+  sel.innerHTML = example + ms.map(m => `<option value="${esc(m.id)}"${m.id === STATE.modelId ? " selected" : ""}>${esc(modelLabel(m))}</option>`).join("") ||
     `<option>no models found yet</option>`;
   sel.disabled = !ms.length;
   sel.dataset.tip = "Switch to any model icecore found on this PC (Start page lists them all).";
 }
-async function openModel(id) {
-  const h = await API.get("/api/model?id=" + encodeURIComponent(id));
-  STATE.modelId = id;
-  localStorage.setItem("icecore-model", id);
+async function openModel(id, get = API.get) {
+  const h = await get("/api/model?id=" + encodeURIComponent(id));
   M = buildModel(h, h.icecore || {});
+  STATE.modelId = id;       // only now: a file the page can't draw is not open
+  loadNote("");
+  localStorage.setItem("icecore-model", id);
   fillSwitcher();
 }
 $("#model-switch").addEventListener("change", async e => {
@@ -245,24 +258,42 @@ $("#model-switch").addEventListener("change", async e => {
   render();
 });
 
+// the page came from the helper, but something it needs did not: say so, and what the page shows instead
+function loadNote(text) {
+  $("#load-note span").textContent = text;
+  $("#load-note").hidden = !text;
+}
+$("#load-again").addEventListener("click", async e => {
+  e.target.disabled = true;
+  await boot();
+  e.target.disabled = false;
+});
+
 async function boot() {
+  const file = location.protocol === "file:";     // opened without the helper: the example is what it is for
+  let what = "icecore did not answer";
   try {
-    const h = await API.get("/api/health");
+    const h = await (file ? API.get : API.getSure)("/api/health");
     API.online = !!h.ok;
   } catch (e) { API.online = false; }
   if (API.online) {
     try {
-      STATE.models = await API.get("/api/models");
-      const ids = (STATE.models.models || []).map(m => m.id);
+      what = "The list of your models could not be read";
+      STATE.models = await API.getSure("/api/models");
+      const ms = STATE.models.models || [];
       const want = new URLSearchParams(location.search).get("model") || localStorage.getItem("icecore-model");
-      if (ids.length) await openModel(ids.includes(want) ? want : ids[0]);
+      const m = ms.find(x => x.id === want) || ms[0];
+      what = m && modelLabel(m) + " could not be opened";
+      if (m) await openModel(m.id, API.getSure);
+      what = "";
       await lxBoot();
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error(e); if (what) what += ` (${e.message})`; }
   }
+  if (!STATE.modelId) loadNote(what && !file ? what + ". This is the built-in example, not your own model." : "");
   if (!M) M = buildModel(JSON.parse($("#demo-data").textContent), { demo: true });
   fillSwitcher();
   document.body.classList.toggle("demo", !API.online);
-  if (!location.hash) history.replaceState(null, "", API.online ? "#/start" : "#/model");
+  if (!location.hash) history.replaceState(null, "", "#/building");   // the building is the home screen
   render();
   lxBar();
 }

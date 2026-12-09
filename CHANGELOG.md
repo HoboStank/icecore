@@ -9,6 +9,73 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 6, the notepad** (the KV cache), its own room in the building. One note's size worked out from the file's
+  own key and value tables, the notepad layer by layer for any chat length (window layers wiping old notes, running
+  memories that never grow), and, after a Live answer, the notepad llama.cpp really holds next to the worked-out size.
+- **Floor 5, looking back** (attention), its own room in the building. Pick any word of the prompt and see how much
+  of its attention every attention layer and every head gave each earlier word, read from llama.cpp's own attention
+  on your PC (icecore-probe's new `attn` request, `POST /api/live/attn`), with window layers and attention sinks
+  pointed out.
+- **Floor 2, the desk and the cellar** (loading and placement), its own room in the building. Every table of the
+  model, layer by layer, coloured by where llama.cpp really put it once Live loaded it (the probe's `weights_on` now
+  names every table under its place), how full each card is, and how much of one word's reading has to come from
+  normal memory.
+- **Floor 3, the envelope** (the chat template) and **floor 4, numbered bricks** (the tokenizer), each its own room in
+  the building. Floor 3: what you typed next to what the model really reads, thinking on and off, the marker tokens,
+  and which of llama.cpp's built-in templates wrote it (llama.cpp doesn't run the file's own template text; the room
+  shows that text too). Floor 4: your text cut into bricks with their numbers, and the same word written a few ways,
+  each cut by llama.cpp. New: icecore-probe `chat`, and `POST /api/chat` and `POST /api/tokenize` in the helper.
+- **Floor 11, the inspector** (evals), its own room in the building. How surprised the model is by a fixed paragraph,
+  word by word (perplexity, with each word's chance and what it expected instead), and a short question set with
+  known answers, answered greedily and graded. Run the same list on two files side by side, such as a quant against
+  its bigger sibling. New: icecore-probe `eval`, and `POST /api/eval` in the helper.
+- **Floor 0, the ground** (`#/floor/0`). The memory roads, measured: how fast each card and the processor read their
+  own memory, and each card's link, timed with one table of the model's own storage type times one column (the step
+  writing a word is made of). A speed-limit bar divides the bytes one word reads, where Live really put each table,
+  by those speeds, with Live's measured speed as a dot under it. New probe command `roads`, helper job
+  `POST /api/roads`, and `tables_on` in Live's ready event.
+- **Floor 8, the counter** (`#/floor/8`). Reading speed and writing speed, measured apart in the loaded model:
+  your prompt read and answered with every `llama_decode` call timed and laid end to end, and one text read in
+  pieces of 1 to n_ubatch words per call, which shows why a trip that carries many words costs barely more than one
+  that carries a single word. New Live request `speed` (icecore-probe 1.2.0) and `POST /api/live/speed`.
+- **The building**, icecore's new home screen. Local AI drawn as twelve floors with the front wall off, from your
+  machine at the bottom to evals on the roof. An ice core carries one prompt up through every floor, with the open
+  model's own numbers on each; "Follow the prompt up" walks it floor by floor. **Today** shows where icecore stands
+  (floors not started are scaffolding), **Finished** shows every floor built. Click a floor to walk in: each floor
+  links to the pages that already show it and says what is not built yet. New floors plug in with one call
+  (`registerFloor`, `web/src/floors.js`).
+
+## [1.1.0] - 2026-12-09
+
+Bigger models on smaller cards.
+
+### Added
+
+- Live runs models with experts that are bigger than your graphics card. It follows the plan of llama.cpp's fit calculator,
+  which keeps some of the model's tables in normal memory. Until now Live refused such a plan. (Issue #5, reported by
+  RayJoeMan.)
+- "Follow one word" works with models that are bigger than your graphics card, with the same plan as Live. It used to ask
+  for the whole model on the card.
+- Both pages say how much of the model is on the card and how much is in normal memory.
+- `icecore-probe devices`: every device llama.cpp finds, with its PCI bus id. `trace` and `live` take llama.cpp's `-ot`.
+- The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi.
+
+### Changed
+
+- Live and "Follow one word" leave room for what other programs hold on an NVIDIA card. On Windows they used to plan for the
+  whole card.
+- If the fit calculator spreads a model over several cards, icecore says how to use one card.
+- Live can only be switched on once a model is open.
+
+### Fixed
+
+- With several NVIDIA cards of the same name, busy, temperature and used memory now belong to the right card. (Reported by
+  RayJoeMan.)
+- The helper no longer stalls when many requests arrive at once.
+- If your model can't be loaded, the page tries again, then tells you and offers "Try again". It used to stay on the built-in
+  example without a word.
+- "Start here" is no longer cut off at some window widths.
+- Live's longer messages are shown in full.
 - The dice tray (floor 7): how the next word is picked, on your own model. Your model's real chances for the next word,
   then what each of llama.cpp's samplers does to them, one at a time (top-k, top-p, temperature), and the seeded die
   itself: roll it once or a thousand times, see the tally, and write the same answer greedy and with your dials, side by

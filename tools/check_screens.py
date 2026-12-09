@@ -5,6 +5,9 @@
 Runs the page's own audit walk (?audit=1&fit=1) in a headless Chrome/Edge at each size: once on the built-in example
 (no helper) and once per model id against a running helper. A view fails if, after the page has shrunk itself to fit,
 the page or either pane still scrolls. The same walk reports any number without its kind (the M7-1 rule) online too.
+The top bar is tried at every width from 981 to 1920, one by one ("Start here" once fell off between the three sizes): it
+fails if an item is cut off, or if the bar takes a second line: with Windows' own font at any width, with a wider one at
+the three sizes. Everything runs twice, the second time with a wide font (?wide=1), because other systems have one.
 Screenshots of each page at each size go to OUT_DIR/screens/.
 """
 import html
@@ -21,7 +24,7 @@ from check_real import find_browser  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 SIZES = [(1366, 768), (1536, 864), (1920, 1080)]
-SHOTS = ["start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
+SHOTS = ["building", "building/7", "floor/1", "floor/9", "start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
          "quiz"]
 
 
@@ -38,6 +41,12 @@ def audit(browser, base, size):
     return json.loads(html.unescape(m.group(1))) if m else None
 
 
+def bar_faults(res, wide=sys.platform != "win32"):
+    """The widths where the top bar is wrong. A second line is never right with Windows' own font; with a wider one it is
+    the way out between the three sizes (a page is 16 pixels narrower than its window)."""
+    return sorted({b["width"] for b in res["bar"] if b["cut"] or not wide or b["width"] in [w - 16 for w, _ in SIZES]})
+
+
 def main(out_dir, targets):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out_dir = os.path.abspath(out_dir)  # the browser writes screenshots relative to its own folder otherwise
@@ -46,6 +55,7 @@ def main(out_dir, targets):
     runs = [("built-in example", page + "?x=1#/model", "demo")]
     for base, mid in zip(targets[0::2], targets[1::2]):
         runs.append((f"helper, model {mid}", f"{base}/?model={mid}#/start", mid))
+    runs += [(label + ", wide font", url.replace("?", "?wide=1&", 1), tag + "-wide") for label, url, tag in runs]
     bad, total, report = 0, 0, []
     for label, url, tag in runs:
         for size in SIZES:
@@ -55,15 +65,19 @@ def main(out_dir, targets):
                 print(f"FAIL {label} {size[0]}x{size[1]}: the walk did not finish")
                 continue
             over = [f for f in res["fit"] if f["over"]]
+            bar = bar_faults(res, "wide=1" in url or sys.platform != "win32")
+            if bar:
+                print(f"FAIL {label}: the top bar does not fit at {len(bar)} widths between {bar[0]} and {bar[-1]}")
             shrunk = [f for f in res["fit"] if f["zoom"] < 1]
             total += len(res["fit"])
-            bad += len(over) + len(res["problems"])
+            bad += len(over) + len(res["problems"]) + len(bar)
             print(f"{'PASS' if not over and not res['problems'] else 'FAIL'} {label} ({res['model']}) {size[0]}x{size[1]}: "
                   f"{len(res['fit'])} views, {len(over)} scroll, {len(shrunk)} shrunk to fit (smallest zoom "
                   f"{min([f['zoom'] for f in res['fit']] or [1])}), {len(res['problems'])} numbers without a kind"
                   + "".join(f"\n    {f['route']}: {', '.join(f['over'])}" for f in over)
                   + "".join(f"\n    {json.dumps(p, ensure_ascii=False)}" for p in res["problems"][:10]))
-            report.append({"run": label, "model": res["model"], "size": size, "fit": res["fit"], "problems": res["problems"]})
+            report.append({"run": label, "model": res["model"], "size": size, "fit": res["fit"], "problems": res["problems"],
+                           "bar": res["bar"]})
             if True:
                 shots = os.path.join(out_dir, "screens", f"{size[0]}x{size[1]}", tag)
                 os.makedirs(shots, exist_ok=True)

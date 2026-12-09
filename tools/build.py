@@ -12,9 +12,7 @@ import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SRC = os.path.join(ROOT, "web", "src")
-JS_ORDER = ["util.js", "arch.js", "content.js", "views_model.js", "views_layer.js", "views_neuron.js", "start.js",
-            "follow.js", "storage.js", "project.js", "live.js", "quiz.js", "help.js", "audit.js", "live_explore.js",
-            "floor_sampling.js", "app.js"]
+JS_ORDER = ["util.js", "floors.js", "arch.js", "content.js", "views_model.js", "views_layer.js", "views_neuron.js", "start.js", "follow.js", "storage.js", "project.js", "live.js", "quiz.js", "help.js", "audit.js", "live_explore.js", "building.js", "floor_kv.js", "floor_attn.js", "floor_placement.js", "floor_template.js", "floor_tokenizer.js", "floor_evals.js", "floor_machine.js", "floor_serving.js", "floor_sampling.js", "app.js"]
 DEMO = os.path.join(ROOT, "data", "demo", "qwen4-35b-a3b-q4_k_m.json")
 
 

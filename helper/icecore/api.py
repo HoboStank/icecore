@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import diff, fit, live, netlog, runner
+from . import diff, fit, live, netlog, probe, runner
 from .gguf import read_gguf, value_to_json
 
 BIG = 64
@@ -57,6 +57,9 @@ class Jobs:
             try:
                 job["result"] = fn(lambda done, total=None: job.__setitem__("progress", [done, total]))
                 job["state"] = "done"
+            except (live.LiveError, probe.ProbeError) as e:      # written for the page: no code name in front
+                job["error"] = str(e)
+                job["state"] = "failed"
             except Exception as e:  # shown on the page in plain words
                 job["error"] = f"{type(e).__name__}: {e}"
                 job["state"] = "failed"
@@ -65,6 +68,27 @@ class Jobs:
 
     def get(self, jid):
         return self.jobs.get(jid)
+
+
+TRACE_CTX = 2048       # a trace's room for words (probe.trace's own default)
+TRACE_CHAT = 512       # room for what a chat template adds
+
+
+def trace_settings(home, model_path, prompt, live_on=False):
+    """Where a trace puts the model: the same plan as Live's (live.plan), for the trace's own context."""
+    # a word piece is at least one byte, so this is never too small (the probe counts the pieces only after loading)
+    ctx = max(TRACE_CTX, len(prompt.encode("utf-8")) + TRACE_CHAT)
+    lib = probe.find_llama_dir(home, probe.find_probe(home))
+    if not lib:
+        return {}          # probe.trace says what is missing
+    try:
+        args, _ = live.plan(home, lib, model_path, ctx)
+    except live.NoPlan as e:
+        if not e.card:     # no calculator, or no card: nothing to plan
+            return {}
+        raise live.LiveError("%s%s" % (e, " Live is on and uses the card too: switch it off and try again." if live_on else "")) from None
+    return {"ctx": int(args.get("-c", ctx)), "ngl": args.get("-ngl", 99), "n_cpu_moe": int(args.get("--n-cpu-moe", 0)),
+            "override_tensor": args.get("-ot", ""), "flash_attn": args.get("-fa", "auto")}
 
 
 def register(app):
@@ -216,6 +240,20 @@ def register(app):
             return 409, {"error": str(e), "state": live_engine.state()}
     app.route("POST", "/api/live/dice", live_dice)
 
+    def live_attn(q, b):
+        try:
+            return live_engine.attn(b)
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/attn", live_attn)
+
+    def live_speed(q, b):
+        try:
+            return live_engine.speed(b)
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/speed", live_speed)
+
     def live_stream(q, headers):
         aid = q.get("answer")
         if not live_engine.exists(aid):
@@ -240,13 +278,73 @@ def register(app):
     # ---- traces (icecore-probe) ----
     def trace(q, b):
         p = path_of(b)
-        from . import probe
+        prompt = b.get("prompt", "")
 
         def go(prog):
             os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
-            return probe.trace(p, b.get("prompt", ""), home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")))
+            # one at a time with Live's loading: else both count the same free card memory
+            with live_engine.on_lock:
+                where = trace_settings(home, p, prompt, live_on=live_engine.state()["on"])
+                return probe.trace(p, prompt, home=home, top=int(b.get("top", 10)), chat=bool(b.get("chat")), **where)
         return jobs.start("trace", go)
     app.route("POST", "/api/trace", trace)
+
+    # ---- the envelope and the bricks (floors 3 and 4): the vocabulary only, no weights are loaded ----
+    def chat(q, b):
+        p = path_of(b)
+        msgs = b.get("messages") or [{"role": "user", "content": str(b.get("text", ""))}]
+        r = probe.chat(p, msgs, home=home)
+        t = gf_of(b).kv.get("tokenizer.chat_template")
+        r["file_template"] = t if isinstance(t, str) else None   # the file's own text, to show next to what llama.cpp used
+        return r
+    app.route("POST", "/api/chat", chat)
+
+    def tokenize(q, b):
+        p = path_of(b)
+        texts = [str(t) for t in (b.get("texts") or [])][:8]
+        if texts:
+            return probe.tokenize(p, texts=texts, home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+        return probe.tokenize(p, text=str(b.get("text", "")), home=home, parse_special=bool(b.get("parse_special", True)), escapes=False)
+    app.route("POST", "/api/tokenize", tokenize)
+
+    # ---- the inspector (floor 11): the same fixed text and question set on one or two files ----
+    def eval_job(q, b):
+        ids = [i for i in [b.get("id"), b.get("id2")] if i]
+        paths = [path_of({"id": i}) for i in ids]
+        text = str(b.get("text", ""))[:20000]
+        qs = [{"id": str(x.get("id", i + 1)), "ask": str(x["ask"]), "answer": str(x.get("answer", ""))}
+              for i, x in enumerate((b.get("questions") or [])[:20])]
+        job = {"text": text, "questions": qs, "max": max(1, min(int(b.get("max", 32)), 128)), "think": False, "top": 3}
+        sizing = text + "".join(x["ask"] + x["answer"] for x in qs) + " " * (job["max"] * 8)
+
+        def go(prog):
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            runs = []
+            for p in paths:
+                with live_engine.on_lock:   # one at a time with Live's loading: else both count the same free card memory
+                    where = trace_settings(home, p, sizing, live_on=live_engine.state()["on"])
+                    where.pop("threads", None)
+                    r = probe.eval_run(p, job, home=home, **where)
+                for x in r.get("questions") or []:
+                    known = next((k["answer"] for k in qs if k["id"] == x["id"]), "")
+                    x["passed"], x["grade_how"] = probe.grade(x.get("answer"), known)
+                runs.append(r)
+            return {"runs": runs, "ids": ids}
+        return jobs.start("eval", go)
+    app.route("POST", "/api/eval", eval_job)
+
+    # ---- the memory roads (floor 0): no model is loaded; one at a time with Live's loading (both use the card) ----
+    def roads(q, b):
+        kind = str(b.get("type") or "q4_K")
+        if not kind.replace("_", "").isalnum():
+            raise ValueError("type: a ggml type name such as q4_K")
+
+        def go(prog):
+            os.environ.setdefault("ICECORE_LLAMA_DIR", llama_dir())
+            with live_engine.on_lock:
+                return probe.roads(kind, mib=int(b.get("mib", 512)), home=home)
+        return jobs.start("roads", go)
+    app.route("POST", "/api/roads", roads)
 
     # ---- your project ----
     def compare(q, b):

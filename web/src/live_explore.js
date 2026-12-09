@@ -41,27 +41,30 @@ const lxHow = () => `the router's own pick, read by icecore-probe from llama.cpp
   ` (this run's picks)`;
 
 // ---- the switch ----
+const LX_TIP = $("#live-switch").dataset.tip;
 function lxBar() {
   const sw = $("#live-switch");
   const on = !!(LX.state && LX.state.on), loading = LX.busy || (LX.state && ["loading", "measuring"].includes(LX.state.phase));
   sw.classList.toggle("on", on || loading);
   sw.classList.toggle("busy", !!loading);
   sw.setAttribute("aria-checked", on ? "true" : "false");
-  sw.disabled = !API.online;
-  if (!API.online) sw.dataset.tip = "Live needs the icecore helper: start icecore to use it.";
+  // grey until one of your models is open (template.html starts it grey); Live that is already on can always go off
+  sw.disabled = !API.online || (!STATE.modelId && !on);
+  sw.dataset.tip = !API.online ? "Live needs the icecore helper: start icecore to use it."
+    : sw.disabled ? "Live needs one of your own models: open one first." : LX_TIP;
   const explore = !!(CURRENT_ROUTE && LX_EXPLORE.has(CURRENT_ROUTE.view)), replay = lxReplaying();
   if (API.online && LX.savedFor !== lxOpenPath()) lxLoadSaved();
   // Live off: earlier answers of the open model can play again without loading it
   const rb = $("#live-replays");
   const rbShow = API.online && explore && !on && !loading && LX.saved.length > 0;
-  if (rb.hidden === rbShow) rb.hidden = !rbShow;
+  if (rb.hidden === rbShow) { rb.hidden = !rbShow; fitSoon(); }
   rb.classList.toggle("on", replay);
   const dock = $("#dock");
   const show = API.online && (on || loading || LX.err || replay) && explore;
   if (dock.hidden === !!show) { dock.hidden = !show; fitSoon(); }
   if (!show) return;
   $("#dk-state").innerHTML = loading ? `<span class="pulse">Loading ${mname()} and measuring its speed on this PC…</span>`
-    : LX.err ? `<span class="err">${esc(LX.err)}</span>` : replay ? lxReplayState() : lxSpeeds();
+    : LX.err ? `<span class="err" style="white-space:normal">${esc(LX.err)}</span>` : replay ? lxReplayState() : lxSpeeds();
   // a replay with Live off has nothing to ask: the box gives way to a close button
   $(".dk-think").hidden = $("#dk-in").hidden = $("#dk-send").hidden = replay;
   $("#dk-close").hidden = !replay;
@@ -137,7 +140,7 @@ $("#live-replays").addEventListener("click", lxReplayList);
 $("#dk-close").addEventListener("click", lxCloseReplay);
 
 async function lxSwitch(on) {
-  if (LX.busy || !API.online) return;
+  if (LX.busy || !API.online || (on && !STATE.modelId)) return;     // no model open: #/live gets here too
   LX.busy = true; LX.err = "";
   lxStop();
   if (LX.replay) lxClear();
@@ -602,23 +605,26 @@ function lxPlateTip(il) {
 function lxEngine() {
   if (lxReplaying()) {
     const e = (LX.replay.meta && LX.replay.meta.engine) || {};
-    return { probe: e.probe, devices: e.devices, n_expert: e.n_expert != null ? e.n_expert : (M.moe ? M.moe.nExpert : 0), kept: true };
+    return { probe: e.probe, devices: e.devices, weights_on: e.weights_on, n_expert: e.n_expert != null ? e.n_expert : (M.moe ? M.moe.nExpert : 0), kept: true };
   }
   const eng = (LX.state && LX.state.engine) || {};
-  return { probe: eng.probe, devices: eng.devices, n_expert: (eng.model || {}).n_expert || 0 };
+  return { probe: eng.probe, devices: eng.devices, weights_on: eng.weights_on, n_expert: (eng.model || {}).n_expert || 0 };
 }
 function lxInfo() {
   const a = LX.ans, eng = lxEngine(), replay = lxReplaying();
   const nExp = eng.n_expert || 0;
   const expLayers = M.layers.filter(L => L.ffn === "experts").map(L => L.il);
-  const where = (eng.devices || []).filter(dv => dv.type !== "cpu").map(dv => dv.description || dv.name)[0];
+  const ran = whereRan(eng.devices, eng.weights_on), card = (eng.devices || []).filter(dv => dv.type !== "cpu").map(dv => dv.description || dv.name)[0];
+  const cardHow = "the card llama.cpp reported" + (eng.kept ? ", kept with this answer" : "");
+  const where = ran ? whereWords(ran, x => nm(esc(x), cardHow), x => ms(x, WHERE_HOW + (eng.kept ? ", kept with this answer" : "")))
+    : card && nm(esc(card), cardHow);      // an answer kept by icecore 1.0.1 has no sizes
   $("#info").classList.remove("lx-tight");
   const build = eng.probe && eng.probe.llama_build;
   const engine = `<div class="lx-sub lx-eng">${eng.kept ? (build ? `ran in icecore-probe on llama.cpp ${nm(esc(build), "llama.cpp's build number, kept with this answer")}` +
-      (eng.devices ? (where ? ", on " + nm(esc(where), "the card llama.cpp reported, kept with this answer") : ", on the CPU") : "") :
+      (eng.devices ? (where ? ", on " + where : ", on the CPU") : "") :
       "kept before icecore wrote down where answers ran") + " · nothing is loaded now"
     : `running in icecore-probe on llama.cpp ${nm(esc(build || ""), "llama.cpp's build number")}` +
-      `${where ? ", on " + nm(esc(where), "the card llama.cpp reported") : ", on the CPU"}`} · ${nm("this run's picks", "")}` +
+      `${where ? ", on " + where : ", on the CPU"}`} · ${nm("this run's picks", "")}` +
     ` <span class="dk-why" data-nonum="label" data-tip="${esc("<b>Did you know?</b><br>How words are fed to the engine changes some picks: read all at once or one at a time, about 1 pick in 5 can differ, because two experts are often almost tied and the card adds numbers up in a different order. Both are real. A replay shows exactly this run's picks.")}">did you know?</span></div>`;
   if (!a || LX.cur < 0) {
     const ask = replay ? `<p>Live is off, so nothing is loaded. Every answer Live wrote on this model is kept with the picks of

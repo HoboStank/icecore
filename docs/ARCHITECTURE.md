@@ -17,15 +17,19 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   dequant.py    decode real rows / blocks of a tensor (byte-exact against the gguf package)
   classify.py   model / vision helper / MTP draft / imatrix / LoRA adapter, from the header
   finder.py     finds GGUF files: Ollama store, LM Studio, Hugging Face cache, Downloads, user-added paths
-  machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp
-  fit.py        what fits, from llama.cpp's own `llama-fit-params`
+  machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp;
+                cards with the same name are matched to NVML by PCI bus id (`icecore-probe devices`)
+  fit.py        what fits, from llama.cpp's own `llama-fit-params`; `fit_now` also counts the card memory other
+                programs hold (NVML, by bus id)
   runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
-  probe.py      runs icecore-probe (trace, weights, diff, tokenize)
+  probe.py      runs icecore-probe (trace, weights, diff, tokenize, devices)
   cardcheck.py  what the pages say when llama.cpp's build can't run on this card
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
 web/src/                                the pages (template, css, js); tools/build.py makes web/dist/index.html
+  floors.js     the building's twelve floors (docs/roadmap/ROADMAP.md) and registerFloor(), where a new floor plugs in
+  building.js   the building: the home screen (#/building) and each floor's page (#/floor/N)
 tools/check_forbidden.py                fails the build on private words (M0-2)
 tools/check_real.py                     fails the build on RNGs, "PRETEND", or a number without its kind (M7-1)
 tests/                                  pytest
@@ -89,14 +93,18 @@ GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the pro
 GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file
 GET  /api/live/answers               finished answers, newest first (data/live/index.jsonl)
 ```
+- Where the model goes: `live.plan` is the one way to decide it, for Live and for `POST /api/trace`. It asks `fit.fit_now`
+  and passes the calculator's `-c`, `-ngl`, `--n-cpu-moe`, `-fa` and `-ot` on to the probe. A plan over several cards
+  (`-ts`) stops with a message that says how to use one card. The probe's `weights_on` then says where the tables really
+  are; both pages show it (`whereRan` in follow.js).
 - Speeds: when Live is switched on, after a 32-token warm-up, the same 64-token answer is written 4 times, greedy,
   alternating: twice with the request's `"watch": false` (the callback asks for nothing: Live off) and twice
   watching the routers (Live on). Each speed is the mean of its two runs (both kept in `runs`), from the probe's
   decode timings, `kind: measured`; `same_answer` says whether all four runs wrote the same words.
 - Answers are kept in `<home>/data/live/<id>.jsonl`: a header line (meta, request), then the probe's lines exactly
   as it sent them. A replay is that run's picks (`picks_are: "this run's picks"`). The meta also keeps where it ran
-  (`engine`: the probe's build, its devices, `n_expert`) and both speeds (`speeds`), so a replay with Live off can
-  say so; `index.jsonl` (the list) leaves those two out.
+  (`engine`: the probe's build, its devices, `n_expert`, `weights_on`) and both speeds (`speeds`), so a replay with
+  Live off can say so; `index.jsonl` (the list) leaves those two out.
 - If the helper dies, the probe reads the end of its stdin and stops (tested: `tests/test_live.py`).
 
 ### Floor 7, the dice tray (web/src/floor_sampling.js)
@@ -150,7 +158,7 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
   next-word chances it needs: the question's last word): `lxNone` says so. A follow-up question reads only what the
   engine doesn't already hold (`reused_tokens`), so the read part stays short.
 - Replay with Live off: the top bar's `#live-replays` (only on Explore pages, Live off, and the open model has kept
-  answers; just its ↻ up to 1560 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
+  answers; just its ↻ up to 1620 px wide, where the bar is full) sets `LX.replay` and shows the list. `lxLit()` (Live
   runs this model, or `lxReplaying()`: a replay of the open model) gates the lights and the panel; `lxOn()` still
   gates asking. During a replay the dock's question box gives way to `#dk-close`, its line shows that run's own speeds
   (`lxReplayState`), and the panel says where it ran from the kept meta (`lxEngine`). Nothing calls the engine:
@@ -160,3 +168,26 @@ GET  /api/live/answers               finished answers, newest first (data/live/i
 - One screen with the dock: its words row is hidden until the first question (CSS `:has(#dk-you:empty)`). If a
   page is still too tall at `FIT.min` zoom, `fitPane` gives the dock the `compact` class (one row) for that page;
   `render` and a resize take it off again.
+
+## The building (web/src/floors.js, web/src/building.js)
+The home screen: local AI as twelve floors, the machine at the bottom (0) to evals on the roof (11), with the floor
+table from `docs/roadmap/ROADMAP.md`. A page with no address opens it.
+```
+#/building        the whole building: the tower, a preview of the floor in focus, the ice core strip
+#/building/N      the same with floor N picked; the walk, the strip and the arrow keys set it with replaceState
+#/floor/N         inside floor N: a module's own room, or what exists today and what is not built yet
+```
+- `FLOORS` (floors.js): one entry per floor: name, analogy, `state` (`shown` | `partly` | `none`, as the roadmap
+  found it), `links` (pages that already show it: lit windows in the tower), `code` (files and lines it stands on,
+  shown as text, never fetched) and `next` (still to build: dark windows).
+- `FLOOR_REAL[n]` gives each floor's numbers from the open model `M` (and `STATE.machine`, `LX.state` when they
+  exist): `trace` (the strip), `cap` (one step of the walk) and `facts` (the floor's page). Every number goes
+  through `rd` / `ms` / `wk` / `na`, so the M7-1 audit covers them: it visits `#/building`, every `#/building/N` and
+  every `#/floor/N`.
+- A floor module plugs in from its own file, loaded after floors.js in `JS_ORDER`:
+  `registerFloor(n, { room(el, route), stop(), links, state })`, every key optional. `room` draws into a div under the
+  floor's title on `#/floor/N`; it is shrunk to fit one screen (down to 70%). `stop` runs when the page changes.
+  `links` are added to the floor's pages; `state` replaces the roadmap's state.
+- Today / Finished (kept in localStorage): Today hatches partly built floors and draws floors not started as
+  scaffolding; Finished lights every floor and window.
+- The prompt on the building is the user's own text (marked `data-nonum`). Floors 3 to 5 hand it to Follow one word.

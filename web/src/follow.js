@@ -8,9 +8,32 @@ const notKept = why => `<span class="na" data-kind="na" data-tip="${esc(why)}">n
 const FL = { trace: null, tok: 0, layer: -1, timer: null, busy: false, prompt: "The capital of France is" };
 STOPPERS.push(view => { if (view !== "follow" && FL.timer) { clearInterval(FL.timer); FL.timer = null; } });
 
-function traceHow(tr) {
-  const dev = (tr.system && tr.system.devices || []).map(d => d.description || d.name).join(", ") || "CPU";
-  return `traced on this PC by icecore-probe ${tr.probe ? tr.probe.version : ""} (llama.cpp ${tr.probe ? tr.probe.llama_build : ""} eval callback) on ${dev}`;
+// Where a model ran, for this page and for Live. on: the probe's weights_on, read from the loaded tables. Returns the cards
+// that hold tables, and, only when some layers' tables are in normal memory, how many bytes are where (else null: the
+// word table is always in normal memory, so "every layer on the card" is as full as it gets). null: the probe didn't say.
+function whereRan(devices, on) {
+  const places = on && on.places;
+  if (!places || places.some(p => p.layer_tensors === undefined)) return null;
+  const names = new Map((devices || []).map(d => [d.name, d.description || d.name]));
+  const cards = places.filter(p => !p.system_memory).map(p => ({ name: names.get(p.name) || p.name, bytes: p.bytes }));
+  const ram = places.filter(p => p.system_memory);
+  return { cards, ram: cards.length && ram.some(p => p.layer_tensors) ? ram.reduce((a, p) => a + p.bytes, 0) : null };
+}
+const WHERE_HOW = "the sizes of the model's tables in this place, added up by icecore-probe after llama.cpp loaded them on this PC";
+// the same in words. name and size wrap a card's name and an amount (on the page: with their source on hover)
+const whereWords = (w, name = x => x, size = x => x) => w.cards.map(c => name(c.name) + (w.ram === null ? "" : ` (${size(fmtBytes(c.bytes))})`)).join(", ") +
+  (w.ram === null ? "" : ` and in normal memory (${size(fmtBytes(w.ram))})`);
+
+function traceHow(tr, name = x => x, size = x => x) {
+  const devs = tr.system && tr.system.devices || [], w = whereRan(devs, tr.weights_on);
+  const dev = w && w.cards.length ? whereWords(w, name, size)
+    : devs.filter(d => !w || d.type === "cpu").map(d => name((d.description || d.name).trim())).join(", ") || "CPU";
+  return `traced on this PC by icecore-probe ${name(tr.probe ? tr.probe.version : "")} (llama.cpp ${name(tr.probe ? tr.probe.llama_build : "")} eval callback) on ${dev}`;
+}
+// how many of this layer's tables the plan kept in normal memory (0 without a plan)
+function tablesInRam(tr, il) {
+  const on = tr.weights_on || {}, ram = new Set((on.places || []).filter(p => p.system_memory).map(p => p.name));
+  return Object.entries(on.plan && on.plan.tensors || {}).reduce((n, [place, ts]) => n + (ram.has(place) ? ts.filter(t => t.startsWith(`blk.${il}.`)).length : 0), 0);
 }
 VIEWS.follow = function () {
   const pane = newPane();
@@ -82,10 +105,11 @@ function drawFollow() {
   $("#fl-step").onclick = stepLayer;
   $("#fl-reset").onclick = () => { FL.layer = -1; drawFollow(); };
   const tok = tr.tokens[FL.tok];
-  const Lr = FL.layer >= 0 ? tr.layers[FL.layer] : null;
+  const Lr = FL.layer >= 0 ? tr.layers[FL.layer] : null, kept = Lr ? tablesInRam(tr, FL.layer) : 0;
   $("#fl-now").innerHTML = Lr ? `<h3>Layer ${ms(FL.layer, "the layer the trace is at")} · token ${ms(esc(JSON.stringify(tok.piece)), "the model's own tokenizer")}</h3>
     <div class="kv"><div>output size</div><div>${Lr.out_norm[FL.tok] === null ? notKept(tr.null_means || "the trace kept only the last token in this layer") : ms(Lr.out_norm[FL.tok].toPrecision(5), tr.layer_out_norm_is + "; " + how)}</div>
-    <div>ran on</div><div>${nm(esc(Lr.ran_on || ""), "the device llama.cpp ran this layer on, recorded by the trace")}</div></div>
+    <div>ran on</div><div>${nm(esc(Lr.ran_on || ""), "where llama.cpp worked out this layer's output, recorded by the trace")}${kept ?
+      ` · ${ms(kept, "this layer's tables that the fit calculator's plan keeps in normal memory, checked by icecore-probe after loading")} of its tables in normal memory` : ""}</div></div>
     ${Lr.router && !Lr.router.experts[FL.tok] ? `<p>Experts the router picked: ${notKept(tr.null_means || "the trace kept only the last token in this layer")}</p>` : Lr.router ? `<h3 style="margin-top:10px">Experts the router picked</h3><table class="facts"><tr><th>expert</th><th class="n">weight</th></tr>
       ${Lr.router.experts[FL.tok].map((e, k) => `<tr><td><a href="#/layer/${FL.layer}/expert/${e}">${ms(e, "the router's pick, " + how)}</a></td>
       <td class="n">${ms(Lr.router.weights[FL.tok][k].toFixed(4), tr.router_weights_are + "; " + how)}</td></tr>`).join("")}</table>` :
@@ -101,7 +125,7 @@ function drawFollow() {
   showInfo({ key: Lr ? "layer" : "model", L: Lr ? L : null, title: Lr ? undefined : "Follow one word", chip: "trace",
     plain: Lr ? undefined : `A real run of your words through ${mname()} on this PC. Each layer row shows how big that layer's output was for the
       chosen token and, in layers with experts, which experts the router really picked (brighter = more weight).`,
-    why: Lr ? undefined : `Measured, not drawn: <span data-nonum="label">${esc(how)}</span>.`,
+    why: Lr ? undefined : `Measured, not drawn: <span data-nonum="label">${traceHow(tr, esc, x => ms(x, WHERE_HOW))}</span>.`,
     buttons: Lr ? [["Open layer " + FL.layer, `#/layer/${FL.layer}`]] : [] });
   fitSoon();
 }

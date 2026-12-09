@@ -2,8 +2,14 @@
 //
 //   icecore-probe tokenize -m MODEL (-p TEXT | --file FILE) [--no-bos] [--no-parse-special] [--no-escape]
 //   icecore-probe trace    -m MODEL -p PROMPT [-ngl N] [--top K] [--chat] [-c N] [-b N] [-ub N] [-fa on|off|auto]
-//                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [--no-callback]
-//   icecore-probe live     -m MODEL [-ngl N] [-c N] [--observe router[,out]] [--no-callback] (requests on stdin)
+//                          [--split server|none] [--all-outputs] [--n-cpu-moe N] [-ot PLAN] [--no-callback]
+//   icecore-probe live     -m MODEL [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN] [--observe router[,out]]
+//                          [--no-callback] (requests on stdin)
+//   icecore-probe eval     -m MODEL --file JOB.json [-ngl N] [-c N] [--n-cpu-moe N] [-ot PLAN]   (floor 11: perplexity
+//                          on a fixed text, a question set answered greedily, the known answers scored)
+//   icecore-probe devices  (every device llama.cpp finds, with its PCI bus id)
+//   icecore-probe roads    [--type q4_K] [--mib 512] [--threads N] [--backend CUDA]   (no model: how fast each device
+//                          reads its memory, and each card's link, timed with one table times one column)
 //   icecore-probe weights  -m MODEL -t TENSOR --rows i,j,...
 //   icecore-probe check    [--backend CUDA] [--seconds N] [--why FILE]   (no model: can this build compute on the card?)
 //   common options: --out FILE (JSON goes there instead of stdout), --llama-dir DIR (where the ggml backends are),
@@ -28,9 +34,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
+#include <list>
 #include <map>
 #include <random>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -53,7 +62,7 @@
 #ifndef ICECORE_LLAMA_BUILD
 #define ICECORE_LLAMA_BUILD "unknown"
 #endif
-#define ICECORE_PROBE_VERSION "1.1.0"
+#define ICECORE_PROBE_VERSION "1.2.0"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -140,7 +149,8 @@ static std::string jnum(double v, int digits = 9) {
 
 struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
-    std::string backend, why;
+    std::string backend, why, ot, type;
+    int mib = 512;
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0, seconds = 120;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
     bool all_outputs = false, plain = false, no_check = false, observe_set = false;
@@ -174,7 +184,7 @@ static int to_int(const std::string & opt, const std::string & v) {
 
 static args_t parse_args(const std::vector<std::string> & a) {
     args_t r;
-    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights or check (see probe/README.md)");
+    if (a.size() < 2) throw probe_error("no command given; use tokenize, trace, live, weights, check, devices or roads (see probe/README.md)");
     r.cmd = a[1];
     for (size_t i = 2; i < a.size(); ++i) {
         const std::string & o = a[i];
@@ -196,9 +206,12 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "-ub" || o == "--ubatch-size") r.n_ubatch = to_int(o, val());
         else if (o == "--threads") r.threads = to_int(o, val());
         else if (o == "--n-cpu-moe") r.n_cpu_moe = to_int(o, val());
+        else if (o == "-ot" || o == "--override-tensor") { const std::string v = val(); r.ot += (r.ot.empty() ? "" : ",") + v; }
         else if (o == "-fa" || o == "--flash-attn") r.fa = val();
         else if (o == "--backend") r.backend = val();
         else if (o == "--seconds") r.seconds = to_int(o, val());
+        else if (o == "--type") r.type = val();
+        else if (o == "--mib") r.mib = to_int(o, val());
         else if (o == "--why") r.why = val();
         else if (o == "--chat") r.chat = true;
         else if (o == "--no-bos") r.no_bos = true;
@@ -427,6 +440,17 @@ static void load_backends(const args_t & a) {
         ggml_backend_load_all();   // next to the executable, then the current folder
         g_backend_dir = "(next to the probe)";
     }
+#ifdef ICECORE_TEST_RPC
+    // test builds only (README, "A stand-in card"): llama.cpp's own ggml-rpc-server on this PC, used as if it were a card
+    if (const char * port = getenv("ICECORE_TEST_RPC_PORT")) {
+        typedef ggml_backend_reg_t (*add_server_t)(const char * endpoint);
+        ggml_backend_reg_t rpc = ggml_backend_reg_by_name("RPC");
+        auto add = rpc ? (add_server_t) ggml_backend_reg_get_proc_address(rpc, "ggml_backend_rpc_add_server") : nullptr;
+        ggml_backend_reg_t reg = add ? add(("127.0.0.1:" + std::to_string(atoi(port))).c_str()) : nullptr;
+        if (!reg) throw probe_error("the stand-in card did not answer");
+        ggml_backend_register(reg);
+    }
+#endif
     llama_backend_init();
     if (ggml_backend_dev_count() == 0) {
         throw probe_error("no ggml backend found; put the probe next to llama.cpp's libraries or pass --llama-dir");
@@ -449,11 +473,13 @@ static std::string devices_json() {
         ggml_backend_dev_t d = ggml_backend_dev_get(i);
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
+        ggml_backend_dev_props props = {};
+        ggml_backend_dev_get_props(d, &props);
         if (i) o += ", ";
         o += "{\"name\": " + json_str(ggml_backend_dev_name(d)) + ", \"description\": " +
              json_str(ggml_backend_dev_description(d)) + ", \"type\": \"" + dev_type_name(ggml_backend_dev_type(d)) +
              "\", \"memory_free_bytes\": " + std::to_string(fr) + ", \"memory_total_bytes\": " + std::to_string(tot) +
-             "}";
+             ", \"bus_id\": " + (props.device_id && *props.device_id ? json_str(props.device_id) : "null") + "}";
     }
     return o + "]";
 }
@@ -461,7 +487,7 @@ static std::string devices_json() {
 static std::string probe_json() {
     return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
            "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD +
-           "\", \"features\": [\"dice\", \"top_k_top_p\"]}";   // live requests this probe knows beyond 1.0's
+           "\", \"features\": [\"attn\", \"speed\", \"dice\", \"top_k_top_p\"]}";   // live requests this probe knows beyond 1.1.0's
 }
 
 static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
@@ -532,6 +558,52 @@ static llama_model * load_model(const args_t & a, bool vocab_only, int ngl,
         throw probe_error("llama.cpp could not load the model " + a.model + (why.empty() ? "" : ": " + why));
     }
     return m;
+}
+
+// Which tables go where, for the loader: the first pattern that matches a tensor's name wins.
+// -ot: "pattern=place,..." as llama.cpp's own option takes it and its fit calculator prints it (passed on unchanged).
+// --n-cpu-moe N: the expert tables of the first N layers in system memory (like llama.cpp's option); after -ot's.
+struct plan_t {
+    std::list<std::string> patterns;             // the loader keeps pointers to them: a list never moves its items
+    std::vector<llama_model_tensor_buft_override> ov;
+    std::vector<std::regex> re;                  // the same patterns, to check the result (weights_json)
+};
+
+static void make_plan(const args_t & a, plan_t & plan) {
+    auto add = [&](const std::string & pattern, ggml_backend_buffer_type_t buft) {
+        try { plan.re.emplace_back(pattern); }
+        catch (const std::regex_error &) { throw probe_error("-ot: '" + pattern + "' is not a pattern llama.cpp can read"); }
+        plan.patterns.push_back(pattern);
+        plan.ov.push_back({ plan.patterns.back().c_str(), buft });
+    };
+    if (!a.ot.empty()) {
+        std::map<std::string, ggml_backend_buffer_type_t> places;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            ggml_backend_buffer_type_t b = ggml_backend_dev_buffer_type(ggml_backend_dev_get(i));
+            if (b) places[ggml_backend_buft_name(b)] = b;
+        }
+        std::stringstream ss(a.ot);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            const size_t eq = item.find('=');
+            if (eq == std::string::npos || eq == 0) throw probe_error("-ot takes pattern=place,... and got '" + item + "'");
+            const auto it = places.find(item.substr(eq + 1));
+            if (it == places.end()) {
+                std::string have;
+                for (const auto & p : places) have += (have.empty() ? "" : ", ") + p.first;
+                throw probe_error("-ot: this llama.cpp has no place called '" + item.substr(eq + 1) + "' (it has: " + have + ")");
+            }
+            add(item.substr(0, eq), it->second);
+        }
+    }
+    if (a.n_cpu_moe > 0) {
+        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
+        for (int i = 0; i < a.n_cpu_moe; ++i) {
+            add(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i), ggml_backend_dev_buffer_type(cpu));
+        }
+    }
+    if (!plan.ov.empty()) plan.ov.push_back({ nullptr, nullptr });
 }
 
 static std::string meta(const llama_model * m, const std::string & key) {
@@ -633,6 +705,9 @@ struct trace_state {
     bool passive = false;        // check pass: observe nothing
     bool discover = false;       // discovery pass: observe nothing, record the graph's node names
     std::vector<std::string> seen_names;
+    // the model's tables the graph uses, from the discovery pass. A name can be there twice: a word table that is also
+    // the output table is loaded once in system memory and once on the card.
+    std::set<std::pair<std::string, const ggml_tensor *>> weights;
     std::map<std::string, std::pair<int, int>> router_end;   // node name -> (layer, rank in W_NAMES)
     int64_t out_row_values = 0;  // values per token of the layer output, measured on layer 0 (never cropped)
     int64_t n_used = 0;          // experts per token, from the first ffn_moe_topk seen
@@ -762,6 +837,11 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     if (ask && s->passive) return false;
     if (ask && s->discover) {
         s->seen_names.push_back(name);
+        for (int k = 0; k < GGML_MAX_SRC; ++k) {
+            const ggml_tensor * w = t->src[k];
+            while (w && w->view_src) w = w->view_src;
+            if (w && w->buffer && ggml_backend_buffer_get_usage(w->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) s->weights.insert({ w->name, w });
+        }
         return false;
     }
     const auto re = s->obs_router_end ? s->router_end.find(name) : s->router_end.end();
@@ -844,6 +924,72 @@ static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     return true;
 }
 
+static bool in_system_memory(ggml_backend_buffer_type_t b) {
+    ggml_backend_dev_t d = ggml_backend_buft_get_device(b);
+    return ggml_backend_buft_is_host(b) || (d && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_CPU);
+}
+
+// Where the model's tables are, read from the loaded tensors the graph uses (not from the plan): the total per place,
+// every table's name per place, and, with a plan, every table it names. A plan's "CPU" means system memory: llama.cpp picks the kind (CPU_Mapped,
+// CPU_REPACK). "null" when nothing was observed.
+static std::string weights_json(const trace_state & s, const plan_t & plan) {
+    if (s.weights.empty()) return "null";
+    struct total_t { size_t n = 0, in_layers = 0, bytes = 0; bool ram = false; };
+    std::map<std::string, total_t> places;
+    std::map<std::string, std::string> named, every;
+    std::string wrong;
+    for (const auto & w : s.weights) {
+        ggml_backend_buffer_type_t is = ggml_backend_buffer_get_type(w.second->buffer);
+        auto & p = places[where(w.second)];
+        std::string & all = every[where(w.second)];
+        all += (all.empty() ? "" : ", ") + json_str(w.first);
+        p.n++;
+        p.in_layers += w.first.rfind("blk.", 0) == 0;
+        p.bytes += ggml_nbytes(w.second);
+        p.ram = in_system_memory(is);
+        for (size_t i = 0; i < plan.re.size(); ++i) {
+            if (!std::regex_search(w.first, plan.re[i])) continue;
+            std::string & list = named[where(w.second)];
+            list += (list.empty() ? "" : ", ") + json_str(w.first);
+            if (is != plan.ov[i].buft && !(in_system_memory(plan.ov[i].buft) && in_system_memory(is))) {
+                wrong += (wrong.empty() ? "" : ", ") + json_str(w.first);
+            }
+            break;
+        }
+    }
+    std::string o = "{\"places\": [", sep;
+    for (const auto & p : places) {
+        o += sep + "{\"name\": " + json_str(p.first) + ", \"system_memory\": " + (p.second.ram ? "true" : "false") +
+             ", \"tensors\": " + std::to_string(p.second.n) + ", \"layer_tensors\": " +
+             std::to_string(p.second.in_layers) + ", \"bytes\": " + std::to_string(p.second.bytes) + "}";
+        sep = ", ";
+    }
+    // every table the graph uses, by place (floor 2 draws each one where it really is)
+    o += "], \"tables\": {";
+    sep.clear();
+    for (const auto & e : every) { o += sep + json_str(e.first) + ": [" + e.second + "]"; sep = ", "; }
+    o += "}, \"plan\": ";
+    if (plan.re.empty()) return o + "null}";
+    o += "{\"tensors\": {";
+    sep.clear();
+    for (const auto & n : named) { o += sep + json_str(n.first) + ": [" + n.second + "]"; sep = ", "; }
+    return o + "}, \"not_as_planned\": [" + wrong + "]}}";
+}
+
+// Which place holds each table the graph uses: {"CUDA0": [names], "CPU": [names]} (place = buffer type, as in
+// weights_json). With it a page can add up the bytes one word reads on each device. "null" when nothing was observed.
+static std::string tables_on_json(const trace_state & s) {
+    if (s.weights.empty()) return "null";
+    std::map<std::string, std::string> lists;
+    for (const auto & w : s.weights) {
+        std::string & l = lists[where(w.second)];
+        l += (l.empty() ? "" : ", ") + json_str(w.first);
+    }
+    std::string o = "{", sep;
+    for (const auto & l : lists) { o += sep + json_str(l.first) + ": [" + l.second + "]"; sep = ", "; }
+    return o + "}";
+}
+
 // How llama-server b13019 cuts a prompt into decode calls (tools/server/server-context.cpp): batches of up to n_batch
 // tokens, and, when the model's memory cannot be rolled back (recurrent or hybrid layers) or it uses sliding-window
 // attention, the last 4 + n_ubatch and the last 4 tokens end a batch, so a checkpoint can be saved there. llama.cpp
@@ -878,21 +1024,11 @@ static std::string cmd_trace(const args_t & a) {
     load_backends(a);
     std::string prompt = a.prompt.empty() ? read_file(a.file) : a.prompt;
 
-    // --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
-    std::vector<std::string> patterns;
-    std::vector<llama_model_tensor_buft_override> ov;
-    if (a.n_cpu_moe > 0) {
-        ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-        if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
-        for (int i = 0; i < a.n_cpu_moe; ++i) {
-            patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
-        }
-        for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
-        ov.push_back({ nullptr, nullptr });
-    }
+    plan_t plan;
+    make_plan(a, plan);
 
     const auto t0 = std::chrono::steady_clock::now();
-    llama_model * model = load_model(a, false, a.ngl, &ov);
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
     const auto t1 = std::chrono::steady_clock::now();
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const std::string arch = meta(model, "general.architecture");
@@ -1095,7 +1231,8 @@ static std::string cmd_trace(const args_t & a) {
     std::string rl;
     for (size_t r = 0; r < runs.size(); ++r) rl += (r ? ", " : "") + std::to_string(runs[r]);
     o += " \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_cpu_moe\": " +
-         std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " + std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
+         std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) + ", \"n_ctx\": " +
+         std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
          std::to_string(n_batch) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
          ", \"flash_attn\": \"" + a.fa + "\", \"threads\": " + std::to_string(a.threads) +
          ", \"chat\": " + (a.chat ? "true" : "false") + ", \"chat_template\": " + json_str(tmpl_used) +
@@ -1104,6 +1241,7 @@ static std::string cmd_trace(const args_t & a) {
          "\", \"callback\": " + (a.plain ? "false" : "true") + "},\n";
     o += " \"system\": {\"backends_from\": " + json_str(g_backend_dir) + ", \"system_info\": " +
          json_str(llama_print_system_info()) + ", \"devices\": " + devices_json() + "},\n";
+    o += " \"weights_on\": " + weights_json(st, plan) + ",\n";
     o += " \"prompt\": " + json_str(prompt) + ",\n \"text\": " + json_str(text) + ",\n";
     o += " \"tokens\": [";
     for (int k = 0; k < st.n_total; ++k) o += (k ? ", " : "") + token_json(vocab, toks[k], k);
@@ -1193,6 +1331,8 @@ static std::string cmd_trace(const args_t & a) {
 //   {"messages": [{"role": "user", "content": "..."}, ...], "max": 256, "think": false, "temp": 0, "seed": 1,
 //    "top_k": 40, "top_p": 0.95, "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}
 //   or  {"dice": {...}} (the dice tray: the sampler chain one sampler at a time, see dice below)  or  {"quit": true}
+//    "top": 5, "read_picks": true, "watch": true}  or  {"prompt": "<already rendered text>", ...}  or  {"quit": true}
+//   or  {"attn": {...}} (one word's look-back table, see attn_request above)
 // It answers with JSON lines: {"event": "ready", ...} once; then per request {"event": "step", ...} for every token
 // it reads or writes, and {"event": "done", ...}; or {"event": "error", ...}.
 
@@ -1321,17 +1461,6 @@ static void emit(const std::string & line) {
     fflush(stdout);
 }
 
-// --n-cpu-moe N: keep the expert tables of the first N layers in system memory (like llama.cpp's option)
-static void moe_overrides(const args_t & a, std::vector<std::string> & patterns,
-                          std::vector<llama_model_tensor_buft_override> & ov) {
-    if (a.n_cpu_moe <= 0) return;
-    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!cpu) throw probe_error("--n-cpu-moe needs the CPU backend, which was not found");
-    for (int i = 0; i < a.n_cpu_moe; ++i) patterns.push_back(fmt("blk\\.%d\\.ffn_(up|down|gate|gate_up)_(ch|)exps", i));
-    for (auto & p : patterns) ov.push_back({ p.c_str(), ggml_backend_dev_buffer_type(cpu) });
-    ov.push_back({ nullptr, nullptr });
-}
-
 // the top-k next tokens from one row of logits: softmax over the whole vocabulary in double, temperature 1
 static std::string next_top_json(const llama_vocab * vocab, const float * logits, int n_vocab, int K) {
     double mx = -INFINITY;
@@ -1354,13 +1483,394 @@ static std::string next_top_json(const llama_vocab * vocab, const float * logits
     return o + "]";
 }
 
+// ------------------------------------------------------------------ attention (Live request "attn")
+// One word's look-back table: in each attention layer, for each head, the share of attention the word gives to every
+// word before it (and to itself). It is the kq_soft_max node of llama.cpp's attention without flash attention, read
+// through the eval callback. A second, small context on the same loaded model runs it with flash attention off (flash
+// attention fuses this step, so there is no node to read); Live's own context and memory are not touched.
+
+static const int ATTN_MAX_TOKENS = 512;   // the table is tokens x tokens x heads floats per layer; keep it small
+
+struct attn_layer {
+    bool seen = false;
+    int n_head = 0;
+    int64_t n_kv = 0;
+    std::vector<float> w;        // [head][token]: the word's row, cells 0..n_tok-1
+    double outside = 0.0;        // the most any head gave to cells past the last token (masked: should be 0)
+    double sum_min = INFINITY, sum_max = -INFINITY;   // each head's row sum (1 unless the model has attention sinks)
+    int visible = -1, first_visible = -1;             // from the mask row: cells the word may look at
+    std::string ran_on, mask_type;
+};
+
+struct attn_state {
+    int n_layer = 0, n_tok = 0, extra = 0;
+    std::vector<attn_layer> layers;
+    std::vector<uint8_t> raw;
+    std::string bad;
+};
+
+static bool attn_cb(struct ggml_tensor * t, bool ask, void * ud) {
+    auto * s = (attn_state *) ud;
+    const int il = name_layer(t->name, "kq_soft_max-");
+    if (ask) return il >= 0;
+    if (il < 0 || !s->bad.empty()) return true;
+    if (il >= s->n_layer) { s->extra++; return true; }   // e.g. an MTP block after the trunk
+    const int n = s->n_tok, row = n - 1;
+    // [n_kv, n_tokens, n_head, n_stream]: kq = k x q, then softmax over the cells (ne[0])
+    if (t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float) || t->ne[1] != n || t->ne[0] < n || t->ne[3] != 1) {
+        s->bad = fmt("unexpected layout for %s [%lld, %lld, %lld, %lld] (%s) in a run of %d tokens", t->name,
+                     (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3],
+                     ggml_type_name(t->type), n);
+        return true;
+    }
+    auto & L = s->layers[il];
+    L.seen = true;
+    L.n_head = (int) t->ne[2];
+    L.n_kv = t->ne[0];
+    L.ran_on = where(t);
+    L.w.assign((size_t) L.n_head * n, 0.0f);
+    std::vector<float> r((size_t) t->ne[0]);
+    for (int h = 0; h < L.n_head; ++h) {
+        ggml_backend_tensor_get(t, r.data(), (size_t) row * t->nb[1] + (size_t) h * t->nb[2], r.size() * sizeof(float));
+        double sum = 0.0, out = 0.0;
+        for (int64_t c = 0; c < t->ne[0]; ++c) {
+            sum += r[c];
+            if (c < n) L.w[(size_t) h * n + c] = r[c];
+            else out += r[c];
+        }
+        L.outside = std::max(L.outside, out);
+        L.sum_min = std::min(L.sum_min, sum);
+        L.sum_max = std::max(L.sum_max, sum);
+    }
+    // the mask row: 0 where the word may look, -inf where it may not (the future, padding, and outside a window)
+    const ggml_tensor * m = t->src[1];
+    if (m && m->buffer && (m->type == GGML_TYPE_F32 || m->type == GGML_TYPE_F16) && m->ne[0] >= n && m->ne[1] > row) {
+        const size_t es = ggml_type_size(m->type);
+        s->raw.resize((size_t) m->ne[0] * es);
+        ggml_backend_tensor_get(m, s->raw.data(), (size_t) row * m->nb[1], s->raw.size());
+        L.visible = 0;
+        L.mask_type = ggml_type_name(m->type);
+        for (int64_t c = 0; c < m->ne[0]; ++c) {
+            const float v = read_f(s->raw.data() + c * es, m->type);
+            if (std::isinf(v) && v < 0) continue;
+            if (c >= n) { s->bad = fmt("%s: the mask lets the word see cell %lld, past the last token", t->name, (long long) c); return true; }
+            if (L.first_visible < 0) L.first_visible = (int) c;
+            L.visible++;
+        }
+    }
+    return true;
+}
+
+// the text of a request: rendered with the model's chat template, or as given (as Live's answers do)
+static std::string request_text(const llama_model * model, const llama_vocab * vocab, const jval & req, std::string & how) {
+    const jval * jth = req.get("think");
+    const bool think = jth ? jth->b : true;
+    if (const jval * msgs = req.get("messages")) {
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+        std::vector<std::string> roles, contents;
+        for (auto & m : msgs->a) {
+            const jval * r = m.get("role");
+            const jval * c = m.get("content");
+            if (!r || !c) throw probe_error("each message needs role and content");
+            roles.push_back(r->s);
+            contents.push_back(c->s);
+        }
+        std::vector<llama_chat_message> cm;
+        size_t total = 0;
+        for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+        std::vector<char> buf(total * 2 + 4096);
+        int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        if (n > (int) buf.size()) {
+            buf.resize(n + 1);
+            n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        }
+        if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+        std::string text(buf.data(), n);
+        how = "llama_chat_apply_template";
+        if (!think) {
+            const auto tt = tokenize(vocab, "<think>", false, true);
+            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                text += "<think>\n\n</think>\n\n";
+                how += " + empty <think></think> (thinking off)";
+            }
+        }
+        return text;
+    }
+    if (const jval * p = req.get("prompt")) { how = "as given"; return p->s; }
+    throw probe_error("a request needs \"messages\" or \"prompt\"");
+}
+
+// {"attn": {"messages": [...] | "prompt": "...", "think": false, "word": -1}}: word is the token index (negative counts
+// from the end; -1, the last token). Answers {"event": "attn", ...} then {"event": "done", "reason": "attn", ...}.
+static void attn_request(llama_model * model, const llama_vocab * vocab, const jval & d, const args_t & a) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string how;
+    const std::string text = request_text(model, vocab, d, how);
+    const auto toks = tokenize(vocab, text, true, true);
+    if (toks.empty()) throw probe_error("attn: the request gave no tokens");
+    const jval * jw = d.get("word");
+    int word = jw ? (int) jw->n : -1;
+    if (word < 0) word += (int) toks.size();
+    if (word < 0 || word >= (int) toks.size()) throw probe_error(fmt("attn: word must be 0 to %zu (or negative, from the end)", toks.size() - 1));
+    if (word >= ATTN_MAX_TOKENS) throw probe_error(fmt("attn: the word must be one of the first %d tokens (it is token %d)", ATTN_MAX_TOKENS, word));
+    const int n = word + 1;   // later tokens can't change this word's row (each word looks back only), so they are not read
+
+    attn_state s;
+    s.n_layer = llama_model_n_layer(model);
+    s.n_tok = n;
+    s.layers.resize(s.n_layer);
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) std::max(n, 256);
+    cp.n_batch = cp.n_ubatch = (uint32_t) std::max(n, 1);   // one run: every token of it in one table
+    cp.n_seq_max = 1;
+    cp.swa_full = true;       // window layers keep every cell too, so cell i holds token i in every layer
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.cb_eval = attn_cb;
+    cp.cb_eval_user_data = &s;
+    cp.no_perf = true;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) throw probe_error("attn: llama.cpp could not make the small context with flash attention off (out of memory?)");
+    llama_batch batch = llama_batch_init(n, 0, 1);
+    for (int k = 0; k < n; ++k) {
+        batch.token[k] = toks[k]; batch.pos[k] = k; batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0; batch.logits[k] = k == n - 1;
+    }
+    batch.n_tokens = n;
+    const auto d0 = std::chrono::steady_clock::now();
+    const int rc = llama_decode(ctx, batch);
+    llama_synchronize(ctx);
+    const double decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+    llama_batch_free(batch);
+    llama_free(ctx);
+    if (rc != 0) throw probe_error("attn: llama_decode failed");
+    if (!s.bad.empty()) throw probe_error("attn: " + s.bad);
+
+    std::string tj = "[";
+    for (int k = 0; k < n; ++k) tj += (k ? ", " : "") + token_json(vocab, toks[k], k);
+    tj += "]";
+    std::string lj = "[";
+    int seen = 0;
+    for (int il = 0; il < s.n_layer; ++il) {
+        const auto & L = s.layers[il];
+        lj += il ? ", " : "";
+        if (!L.seen) { lj += "{\"il\": " + std::to_string(il) + ", \"seen\": false}"; continue; }
+        ++seen;
+        std::string hj = "[";
+        for (int h = 0; h < L.n_head; ++h) {
+            hj += h ? ", [" : "[";
+            for (int c = 0; c < n; ++c) hj += (c ? "," : "") + jnum(L.w[(size_t) h * n + c], 4);
+            hj += "]";
+        }
+        hj += "]";
+        lj += "{\"il\": " + std::to_string(il) + ", \"seen\": true, \"n_head\": " + std::to_string(L.n_head) +
+              ", \"n_kv\": " + std::to_string(L.n_kv) + ", \"visible\": " + std::to_string(L.visible) +
+              ", \"first_visible\": " + std::to_string(L.first_visible) + ", \"mask_type\": " + json_str(L.mask_type) +
+              ", \"outside\": " + jnum(L.outside, 4) + ", \"sum_min\": " + jnum(L.sum_min, 6) + ", \"sum_max\": " +
+              jnum(L.sum_max, 6) + ", \"ran_on\": " + json_str(L.ran_on) + ", \"heads\": " + hj + "}";
+    }
+    lj += "]";
+    const std::string arch = meta(model, "general.architecture");
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    emit("{\"event\": \"attn\", \"word\": " + std::to_string(word) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
+         ", \"tokens\": " + tj + ", \"n_layer\": " + std::to_string(s.n_layer) + ", \"layers_seen\": " + std::to_string(seen) +
+         ", \"extra_layers_seen\": " + std::to_string(s.extra) + ", \"n_swa\": " + std::to_string(llama_model_n_swa(model)) +
+         ", \"head_count\": " + json_str(meta(model, arch + ".attention.head_count")) + ", \"head_count_kv\": " +
+         json_str(meta(model, arch + ".attention.head_count_kv")) + ", \"sliding_window\": " +
+         json_str(meta(model, arch + ".attention.sliding_window")) + ", \"layers\": " + lj +
+         ", \"flash_attn\": \"off\", \"decode_ms\": " + jnum(decode_ms, 6) + ", \"attn_ms\": " + jnum(ms, 6) +
+         ", \"read_is\": \"kq_soft_max-<layer> (llama.cpp's attention without flash attention), row of the word, every "
+         "head; visible: cells its mask row leaves open; outside: the most any head gave to cells past the last token\"}");
+    emit("{\"event\": \"done\", \"reason\": \"attn\", \"watched\": false, \"text\": \"\", \"prompt_how\": " + json_str(how) +
+         ", \"prompt_tokens\": " + std::to_string(toks.size()) + ", \"reused_tokens\": 0}");
+}
+
+// ------------------------------------------------------------------ the counter (floor 8)
+// Live's request {"speed": {...}}: reading speed and writing speed, measured apart, in the loaded process. Both are the
+// same call, llama_decode; the only difference is how many tokens go into one call. So it measures:
+//   sweep: one text of N tokens read again and again from an empty memory, each time cut into pieces of a different size
+//          (1 token per call up to n_ubatch per call). Scores are asked for the last token only, as when Live reads.
+//   serve: one prompt read the way Live reads it (pieces of n_ubatch), then up to `max` tokens written, greedy, one
+//          llama_decode per token, each call timed on its own.
+// Every time is llama_decode plus llama_synchronize, from std::chrono::steady_clock. The callback, when there is one,
+// asks for nothing meanwhile (as for "watch": false). The memory is emptied before and after.
+// Emits {"event": "speed", ...}, then {"event": "done", "reason": "speed"}.
+static std::string speed_render(llama_model * model, const llama_vocab * vocab, const jval & sp, std::string & how) {
+    if (const jval * msgs = sp.get("messages")) {
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+        std::vector<std::string> roles, contents;
+        for (auto & m : msgs->a) {
+            const jval * r = m.get("role");
+            const jval * c = m.get("content");
+            if (!r || !c) throw probe_error("each message needs role and content");
+            roles.push_back(r->s);
+            contents.push_back(c->s);
+        }
+        std::vector<llama_chat_message> cm;
+        size_t total = 0;
+        for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+        std::vector<char> buf(total * 2 + 4096);
+        int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        if (n > (int) buf.size()) {
+            buf.resize(n + 1);
+            n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+        }
+        if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+        std::string text(buf.data(), n);
+        how = "llama_chat_apply_template";
+        const jval * jth = sp.get("think");
+        if (!(jth && jth->b)) {   // thinking off, as Live does it
+            const auto tt = tokenize(vocab, "<think>", false, true);
+            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                text += "<think>\n\n</think>\n\n";
+                how += " + empty <think></think> (thinking off)";
+            }
+        }
+        return text;
+    }
+    if (const jval * p = sp.get("prompt")) { how = "as given"; return p->s; }
+    throw probe_error("speed needs \"messages\" or \"prompt\"");
+}
+
+static void speed_run(llama_model * model, llama_context * ctx, llama_batch & batch, const jval & sp, int n_ctx,
+                      int n_ubatch) {
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    llama_memory_t mem = llama_get_memory(ctx);
+    using clk = std::chrono::steady_clock;
+    // one timed llama_decode of toks[i, i + n) at positions i.., scores for the last token of toks only
+    auto call = [&](const std::vector<llama_token> & toks, size_t i, int n) -> double {
+        batch.n_tokens = n;
+        for (int k = 0; k < n; ++k) {
+            batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+            batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+            batch.logits[k] = i + k == toks.size() - 1;
+        }
+        const auto d0 = clk::now();
+        if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed in the speed run");
+        llama_synchronize(ctx);
+        return std::chrono::duration<double, std::milli>(clk::now() - d0).count();
+    };
+    // the whole text, from an empty memory, in pieces of `size`: the time of each call
+    auto read_all = [&](const std::vector<llama_token> & toks, int size) {
+        llama_memory_clear(mem, true);
+        std::vector<double> ms;
+        for (size_t i = 0; i < toks.size(); i += size) ms.push_back(call(toks, i, (int) std::min<size_t>(size, toks.size() - i)));
+        return ms;
+    };
+    auto list = [](const std::vector<double> & v) {
+        std::string o = "[";
+        for (size_t k = 0; k < v.size(); ++k) o += (k ? ", " : "") + jnum(v[k], 5);
+        return o + "]";
+    };
+    auto sum = [](const std::vector<double> & v) { double t = 0; for (double x : v) t += x; return t; };
+
+    // ---- sweep ----
+    std::string sweep = "null";
+    if (const jval * jw = sp.get("sweep")) {
+        const jval * jt = jw->get("text");
+        if (!jt || jt->s.empty()) throw probe_error("speed.sweep needs \"text\"");
+        const jval * jn = jw->get("tokens");
+        const int want = jn ? (int) jn->n : 256;
+        if (want < 2 || want > n_ctx - 1) throw probe_error(fmt("speed.sweep.tokens must be 2 to %d", n_ctx - 1));
+        std::vector<llama_token> toks = tokenize(vocab, jt->s, true, false);
+        if (toks.empty()) throw probe_error("the sweep text gave no tokens");
+        while ((int) toks.size() < want) {   // the text again, until there are enough tokens
+            const auto more = tokenize(vocab, jt->s, false, false);
+            toks.insert(toks.end(), more.begin(), more.end());
+        }
+        toks.resize(want);
+        std::vector<int> sizes;
+        if (const jval * js = jw->get("sizes")) for (auto & v : js->a) sizes.push_back((int) v.n);
+        if (sizes.empty()) for (int s = 1; s <= n_ubatch; s *= 2) sizes.push_back(s);
+        for (int & s : sizes) s = std::max(1, std::min({ s, n_ubatch, want }));
+        std::sort(sizes.begin(), sizes.end());
+        sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
+        if (sizes.size() > 16) throw probe_error("speed.sweep.sizes: at most 16 sizes");
+        const jval * jr = jw->get("repeat");
+        const int reps = jr ? std::max(1, std::min(3, (int) jr->n)) : 1;
+        const auto w0 = clk::now();
+        read_all(toks, sizes.back());   // warm-up, not counted: the first calls set up the kernels and buffers
+        const double warm = std::chrono::duration<double, std::milli>(clk::now() - w0).count();
+        std::string runs;
+        for (int s : sizes) {
+            std::string rep_ms;
+            std::vector<double> best;
+            double best_t = INFINITY;
+            for (int r = 0; r < reps; ++r) {
+                const auto ms = read_all(toks, s);
+                const double t = sum(ms);
+                rep_ms += (r ? ", " : "") + jnum(t, 6);
+                if (t < best_t) { best_t = t; best = ms; }
+            }
+            runs += std::string(runs.empty() ? "" : ", ") + "{\"size\": " + std::to_string(s) + ", \"calls\": " +
+                    std::to_string(best.size()) + ", \"decode_ms\": " + jnum(best_t, 6) + ", \"tok_s\": " +
+                    jnum(want * 1000.0 / best_t, 6) + ", \"repeats_ms\": [" + rep_ms + "], \"call_ms\": " + list(best) + "}";
+        }
+        std::string ids = "[";
+        for (int k = 0; k < std::min(want, 24); ++k) ids += (k ? ", " : "") + token_json(vocab, toks[k]);
+        sweep = "{\"tokens\": " + std::to_string(want) + ", \"first_tokens\": " + ids + "], \"repeat\": " +
+                std::to_string(reps) + ", \"kept\": \"the fastest of the repeats\", \"warmup_ms\": " + jnum(warm, 6) +
+                ", \"runs\": [" + runs + "]}";
+    }
+
+    // ---- serve: read the prompt as Live does, then write, one call per token ----
+    std::string serve = "null";
+    if (sp.get("messages") || sp.get("prompt")) {
+        std::string how;
+        const std::string text = speed_render(model, vocab, sp, how);
+        const auto toks = tokenize(vocab, text, true, true);
+        if (toks.empty()) throw probe_error("the prompt gave no tokens");
+        const jval * jm = sp.get("max");
+        const int max_new = jm ? std::max(1, std::min(1024, (int) jm->n)) : 64;
+        if ((int) toks.size() + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; the context holds %d", toks.size(), n_ctx));
+        const auto read_ms = read_all(toks, n_ubatch);
+        llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+        llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
+        std::vector<double> write_ms;
+        std::string words = "[", reason = "max";
+        std::vector<llama_token> one(1);
+        int pos = (int) toks.size();
+        llama_token tok = llama_sampler_sample(smpl, ctx, -1);
+        try {
+            while (true) {
+                if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                if ((int) write_ms.size() >= max_new) { reason = "max"; break; }
+                if (pos + 1 > n_ctx) { reason = "context full"; break; }
+                batch.n_tokens = 1;
+                batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                const auto d0 = clk::now();
+                if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while writing (speed run)");
+                llama_synchronize(ctx);
+                write_ms.push_back(std::chrono::duration<double, std::milli>(clk::now() - d0).count());
+                words += (write_ms.size() > 1 ? ", " : "") + token_json(vocab, tok);
+                tok = llama_sampler_sample(smpl, ctx, -1);
+                ++pos;
+            }
+        } catch (...) { llama_sampler_free(smpl); throw; }
+        llama_sampler_free(smpl);
+        const double rt = sum(read_ms), wt = sum(write_ms);
+        serve = "{\"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
+                ", \"read\": {\"tokens\": " + std::to_string(toks.size()) + ", \"calls\": " + std::to_string(read_ms.size()) +
+                ", \"decode_ms\": " + jnum(rt, 6) + ", \"tok_s\": " + jnum(toks.size() * 1000.0 / rt, 6) +
+                ", \"call_ms\": " + list(read_ms) + "}, \"write\": {\"tokens\": " + std::to_string(write_ms.size()) +
+                ", \"decode_ms\": " + jnum(wt, 6) + ", \"tok_s\": " + jnum(write_ms.empty() ? 0 : write_ms.size() * 1000.0 / wt, 6) +
+                ", \"call_ms\": " + list(write_ms) + ", \"words\": " + words + "]}, \"reason\": " + json_str(reason) + "}";
+    }
+    llama_memory_clear(mem, true);
+    emit("{\"event\": \"speed\", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"n_ctx\": " + std::to_string(n_ctx) +
+         ", \"sweep\": " + sweep + ", \"serve\": " + serve + ", \"timing_is\": \"llama_decode plus llama_synchronize per call, "
+         "std::chrono::steady_clock, the callback asking for nothing; scores for the last token of a read only, and for "
+         "every written token\"}");
+    emit("{\"event\": \"done\", \"reason\": \"speed\"}");
+}
+
 static std::string cmd_live(const args_t & a) {
     load_backends(a);
-    std::vector<std::string> patterns;
-    std::vector<llama_model_tensor_buft_override> ov;
-    moe_overrides(a, patterns, ov);
+    plan_t plan;
+    make_plan(a, plan);
     const auto t0 = std::chrono::steady_clock::now();
-    llama_model * model = load_model(a, false, a.ngl, &ov);
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
     const auto t1 = std::chrono::steady_clock::now();
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const std::string arch = meta(model, "general.architecture");
@@ -1437,10 +1947,12 @@ static std::string cmd_live(const args_t & a) {
          std::to_string(st.n_layer) + ", \"n_vocab\": " + std::to_string(n_vocab) + ", \"n_expert\": " +
          (ne.empty() ? "0" : ne) + ", \"router_ends_found\": " + std::to_string(st.router_end.size()) +
          ", \"no_rollback\": " + (no_rollback ? "true" : "false") + "}, \"settings\": {\"n_gpu_layers\": " +
-         std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"n_ctx\": " +
+         std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " +
+         json_str(a.ot) + ", \"n_ctx\": " +
          std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"flash_attn\": \"" + a.fa +
          "\", \"callback\": " + (a.plain ? "false" : "true") + ", \"observe\": " + json_str(a.plain ? "" : observe) +
-         "}, \"devices\": " + devices_json() + ", \"load_ms\": " +
+         "}, \"devices\": " + devices_json() + ", \"weights_on\": " + weights_json(st, plan) +
+         ", \"tables_on\": " + tables_on_json(st) + ", \"load_ms\": " +
          jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + "}");
 
     // one step's picks: per layer the expert ids (null where llama.cpp did not run the router for this token),
@@ -1762,6 +2274,18 @@ static std::string cmd_live(const args_t & a) {
                 dice(*jd);
                 continue;
             }
+            if (const jval * jsp = req.get("speed")) {   // floor 8: reading and writing speed, measured apart
+                st.passive = !a.plain;
+                cached.clear();                            // the speed run empties the memory
+                try { speed_run(model, ctx, batch, *jsp, n_ctx, n_ubatch); } catch (...) { st.passive = false; throw; }
+                st.passive = false;
+                continue;
+            }
+            if (const jval * ja = req.get("attn")) {
+                if (ja->k != jval::OBJ) throw probe_error("\"attn\" is one JSON object");
+                attn_request(model, vocab, *ja, a);
+                continue;
+            }
             const jval * jm = req.get("max");
             const int max_new = jm ? (int) jm->n : 256;
             const jval * jt = req.get("temp");
@@ -1784,11 +2308,97 @@ static std::string cmd_live(const args_t & a) {
             const jval * jw = req.get("watch");
             const bool plain = a.plain || (jw && jw->k == jval::BOOL && !jw->b);
             st.passive = plain && !a.plain;
-            const read_out R = read_prompt(req, think, plain, read_picks);
-            const std::vector<llama_token> & toks = R.toks;
-            const size_t keep = R.keep;
-            const std::string & how = R.how;
-            const double read_ms = R.read_ms, read_wall = R.read_wall;
+
+            // the text: rendered with the model's chat template (llama.cpp's built-in templates), or as given
+            std::string text, how;
+            if (const jval * msgs = req.get("messages")) {
+                const char * tmpl = llama_model_chat_template(model, nullptr);
+                if (!tmpl) throw probe_error("the model has no chat template; send \"prompt\" with rendered text");
+                std::vector<std::string> roles, contents;
+                for (auto & m : msgs->a) {
+                    const jval * r = m.get("role");
+                    const jval * c = m.get("content");
+                    if (!r || !c) throw probe_error("each message needs role and content");
+                    roles.push_back(r->s);
+                    contents.push_back(c->s);
+                }
+                std::vector<llama_chat_message> cm;
+                size_t total = 0;
+                for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+                std::vector<char> buf(total * 2 + 4096);
+                int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+                if (n > (int) buf.size()) {
+                    buf.resize(n + 1);
+                    n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+                }
+                if (n < 0) throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+                text.assign(buf.data(), n);
+                how = "llama_chat_apply_template";
+                // thinking off: the empty think block llama-server's Qwen3 template adds for enable_thinking false
+                if (!think) {
+                    const auto tt = tokenize(vocab, "<think>", false, true);
+                    if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                        text += "<think>\n\n</think>\n\n";
+                        how += " + empty <think></think> (thinking off)";
+                    }
+                }
+            } else if (const jval * p = req.get("prompt")) {
+                text = p->s;
+                how = "as given";
+            } else {
+                throw probe_error("a request needs \"messages\" or \"prompt\"");
+            }
+            const auto toks = tokenize(vocab, text, true, true);
+            if (toks.empty()) throw probe_error("the request gave no tokens");
+            if ((int) toks.size() + 1 > n_ctx) throw probe_error(fmt("the prompt has %zu tokens; the context holds %d", toks.size(), n_ctx));
+
+            // keep the memory of the tokens this prompt shares with the last one (like llama-server), else start over
+            size_t keep = 0;
+            while (keep < cached.size() && keep < toks.size() && cached[keep] == toks[keep]) ++keep;
+            if (keep == toks.size()) --keep;   // the last prompt token is always read again, for its scores
+            llama_memory_t mem = llama_get_memory(ctx);
+            if (keep < cached.size()) {
+                if (no_rollback || !llama_memory_seq_rm(mem, 0, (llama_pos) keep, -1)) {
+                    llama_memory_clear(mem, true);
+                    keep = 0;
+                }
+            }
+            cached.assign(toks.begin(), toks.begin() + keep);
+
+            // read the prompt in pieces of n_ubatch; scores are kept for the last token only (like llama-server)
+            double read_ms = 0.0;
+            const auto r0 = std::chrono::steady_clock::now();
+            for (size_t i = keep; i < toks.size(); i += n_ubatch) {
+                const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+                batch.n_tokens = n;
+                st.out_pos.clear();
+                for (int k = 0; k < n; ++k) {
+                    batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                    batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                    const bool out = i + k == toks.size() - 1;
+                    batch.logits[k] = out;
+                    if (out) st.out_pos.push_back((int) (i + k));
+                }
+                st.pos0 = (int) i; st.n_tok = n;
+                for (auto & L : st.layers) { L.topk_seen = 0; L.out_seen = 0; }
+                const auto d0 = std::chrono::steady_clock::now();
+                if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading the prompt");
+                llama_synchronize(ctx);
+                read_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
+                if (!st.bad.empty()) { const std::string b = st.bad; st.bad.clear(); throw probe_error(b); }
+                for (int k = 0; k < n; ++k) {
+                    const int pos = (int) (i + k);
+                    if (read_picks && !plain) {
+                        const std::string lj = layers_json(pos);
+                        emit("{\"event\": \"step\", \"phase\": \"read\", \"pos\": " + std::to_string(pos) + ", \"token\": " +
+                             token_json(vocab, toks[pos]) + (lj.empty() ? "" : ", " + lj) + "}");
+                    } else if (!plain) {
+                        layers_json(pos);   // clears the record
+                    }
+                }
+                cached.insert(cached.end(), toks.begin() + i, toks.begin() + i + n);
+            }
+            const double read_wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
 
             // write: sample from the last scores, read the new token, repeat
             llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
@@ -1838,10 +2448,16 @@ static std::string cmd_live(const args_t & a) {
             llama_sampler_free(smpl);
             const int n_read = (int) (toks.size() - keep);
             st.passive = false;
+            // the notepad after this answer: cells sequence 0 holds, and the bytes llama.cpp would save for it
+            llama_memory_t mem_end = llama_get_memory(ctx);
+            const llama_pos pmin = llama_memory_seq_pos_min(mem_end, 0), pmax = llama_memory_seq_pos_max(mem_end, 0);
+            const size_t state_bytes = llama_state_seq_get_size(ctx, 0);
             emit("{\"event\": \"done\", \"reason\": " + json_str(reason) + ", \"watched\": " + (plain ? "false" : "true") +
                  ", \"text\": " + json_str(out_text) +
                  ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " + std::to_string(toks.size()) +
                  ", \"reused_tokens\": " + std::to_string(keep) +
+                 ", \"memory\": {\"pos_min\": " + std::to_string(pmin) + ", \"pos_max\": " + std::to_string(pmax) +
+                 ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"state_bytes\": " + std::to_string(state_bytes) + "}" +
                  ", \"read\": {\"tokens\": " + std::to_string(n_read) + ", \"decode_ms\": " + jnum(read_ms, 6) +
                  ", \"wall_ms\": " + jnum(read_wall, 6) + ", \"tok_s\": " + jnum(n_read ? n_read * 1000.0 / read_ms : 0, 6) +
                  "}, \"write\": {\"tokens\": " + std::to_string(written) + ", \"decode_ms\": " + jnum(write_ms, 6) +
@@ -1856,6 +2472,296 @@ static std::string cmd_live(const args_t & a) {
     }
     cleanup();
     return "";
+}
+
+// ------------------------------------------------------------------ eval
+//
+// Floor 11, the inspector: how good is this file, measured against a fixed list. One run, one model, one JSON answer:
+//   1. perplexity: the job's text is read once, and at every position the model's chance for the word that really
+//      comes next is taken from its full softmax (double, temperature 1, like next_top_json). Surprise = -ln(chance);
+//      perplexity = e^(mean surprise). Every token after the first is scored (the first has nothing before it).
+//   2. questions: each question goes in the model's own chat template (thinking off, as Live's "think": false), the
+//      answer is written greedily (always the top word: no die, so two runs and two files are comparable), and the
+//      known answer is also scored word by word as if the model had written it (its chance, its rank).
+// The job comes in a file (--file JOB.json):
+//   {"text": "...", "questions": [{"id": "q1", "ask": "...", "answer": "Paris"}], "max": 48, "think": false, "top": 3}
+// Grading (does the answer contain the known answer?) is not done here: the helper does it, and says how.
+
+// one row of logits as chances: the chance and rank of `want`, the top few, and the row's own entropy
+struct row_stats { double p = 0, nll = 0, entropy = 0; int rank = 0; std::vector<std::pair<int, double>> top; };
+
+static row_stats score_row(const float * logits, int n_vocab, int want, int K) {
+    row_stats r;
+    double mx = -INFINITY;
+    for (int v = 0; v < n_vocab; ++v) mx = std::max(mx, (double) logits[v]);
+    double z = 0.0;
+    for (int v = 0; v < n_vocab; ++v) z += std::exp((double) logits[v] - mx);
+    const double lz = std::log(z);
+    double h = 0.0;
+    for (int v = 0; v < n_vocab; ++v) {
+        const double lp = (double) logits[v] - mx - lz;
+        if (lp > -700) h -= std::exp(lp) * lp;
+    }
+    r.entropy = h;
+    if (want >= 0) {
+        const float lw = logits[want];
+        r.nll = -((double) lw - mx - lz);
+        r.p = std::exp(-r.nll);
+        for (int v = 0; v < n_vocab; ++v) if (logits[v] > lw || (logits[v] == lw && v < want)) ++r.rank;
+    }
+    K = std::min(K, n_vocab);
+    std::vector<int> order(n_vocab);
+    for (int v = 0; v < n_vocab; ++v) order[v] = v;
+    std::partial_sort(order.begin(), order.begin() + K, order.end(), [&](int x, int y) {
+        return logits[x] != logits[y] ? logits[x] > logits[y] : x < y;
+    });
+    for (int k = 0; k < K; ++k) r.top.push_back({ order[k], std::exp((double) logits[order[k]] - mx - lz) });
+    return r;
+}
+
+static std::string top_json(const llama_vocab * vocab, const row_stats & r) {
+    std::string o = "[";
+    for (size_t k = 0; k < r.top.size(); ++k) {
+        std::string tj = token_json(vocab, r.top[k].first);
+        tj.pop_back();
+        o += (k ? ", " : "") + tj + ", \"p\": " + jnum(r.top[k].second, 6) + "}";
+    }
+    return o + "]";
+}
+
+static std::string cmd_eval(const args_t & a) {
+    if (a.file.empty()) throw probe_error("eval needs --file JOB.json (see the eval section of icecore-probe.cpp)");
+    const std::string job_text = read_file(a.file);
+    jreader jr(job_text);
+    const jval job = jr.value();
+    if (job.k != jval::OBJ) throw probe_error("the eval job is one JSON object");
+    const jval * jtext = job.get("text");
+    const jval * jqs = job.get("questions");
+    const jval * jmax = job.get("max");
+    const int max_new = jmax ? std::max(1, (int) jmax->n) : 48;
+    const jval * jth = job.get("think");
+    const bool think = jth ? jth->b : false;
+    const jval * jtop = job.get("top");
+    const int K = jtop ? std::max(1, std::min(10, (int) jtop->n)) : 3;
+
+    load_backends(a);
+    plan_t plan;
+    make_plan(a, plan);
+    const auto t0 = std::chrono::steady_clock::now();
+    llama_model * model = load_model(a, false, a.ngl, &plan.ov);
+    const auto t1 = std::chrono::steady_clock::now();
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const std::string arch = meta(model, "general.architecture");
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = (uint32_t) a.n_ctx;
+    cp.n_batch = a.n_batch;
+    cp.n_ubatch = a.n_ubatch;
+    cp.n_seq_max = 1;
+    cp.swa_full = false;
+    cp.flash_attn_type = a.fa == "on" ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+                       : a.fa == "off" ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (a.threads > 0) { cp.n_threads = a.threads; cp.n_threads_batch = a.threads; }
+    cp.no_perf = true;   // no callback: the inspector only reads the final scores, so the engine runs as it always does
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { llama_model_free(model); throw probe_error("llama.cpp could not make a context (out of memory?)"); }
+    const int n_ctx = (int) llama_n_ctx(ctx);
+    const int n_ubatch = (int) std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    llama_batch batch = llama_batch_init(n_ubatch, 0, 1);
+    auto cleanup = [&]() { llama_batch_free(batch); llama_free(ctx); llama_model_free(model); };
+    llama_memory_t mem = llama_get_memory(ctx);
+
+    // read toks[from..] after a clean memory of toks[0..from); scores kept for every position in `want_out`
+    // (a callback per scored position: row of logits, position)
+    auto read = [&](const std::vector<llama_token> & toks, size_t from, size_t out_from,
+                    const std::function<void(const float *, size_t)> & on_row) {
+        for (size_t i = from; i < toks.size(); i += n_ubatch) {
+            const int n = (int) std::min<size_t>(n_ubatch, toks.size() - i);
+            batch.n_tokens = n;
+            for (int k = 0; k < n; ++k) {
+                batch.token[k] = toks[i + k]; batch.pos[k] = (llama_pos) (i + k);
+                batch.n_seq_id[k] = 1; batch.seq_id[k][0] = 0;
+                batch.logits[k] = i + k >= out_from;
+            }
+            if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while reading");
+            llama_synchronize(ctx);
+            for (int k = 0; k < n; ++k) if (i + k >= out_from) on_row(llama_get_logits_ith(ctx, k), i + k);
+        }
+    };
+    auto ms_since = [](std::chrono::steady_clock::time_point s) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count();
+    };
+
+    std::string o;
+    try {
+        // ---- 1. perplexity on the fixed text ----
+        std::string ppl_json = "null";
+        if (jtext && jtext->k == jval::STR && !jtext->s.empty()) {
+            auto toks = tokenize(vocab, jtext->s, true, false);   // BOS as the model asks; the text's own words only
+            const size_t all = toks.size();
+            bool cut = false;
+            if ((int) toks.size() > n_ctx) { toks.resize(n_ctx); cut = true; }
+            if (toks.size() < 2) throw probe_error("the text gave fewer than two tokens: nothing to score");
+            llama_memory_clear(mem, true);
+            const bool bos = llama_vocab_get_add_bos(vocab) && toks[0] == llama_vocab_bos(vocab);
+            const size_t first = bos ? 1 : 1;   // with a BOS, the first word of the text is scored after it
+            std::vector<row_stats> rows(toks.size());
+            const auto r0 = std::chrono::steady_clock::now();
+            read(toks, 0, first - 1, [&](const float * lg, size_t pos) {
+                if (pos + 1 < toks.size()) rows[pos + 1] = score_row(lg, n_vocab, toks[pos + 1], K);
+            });
+            const double read_ms = ms_since(r0);
+            double sum = 0.0;
+            int n = 0;
+            std::string items;
+            for (size_t i = 0; i < toks.size(); ++i) {
+                std::string tj = token_json(vocab, toks[i], (int) i);
+                if (i < first) { items += (i ? ", " : "") + tj; continue; }
+                tj.pop_back();
+                const row_stats & r = rows[i];
+                sum += r.nll; ++n;
+                items += (i ? ", " : "") + tj + ", \"p\": " + jnum(r.p, 6) + ", \"nll\": " + jnum(r.nll, 6) +
+                         ", \"rank\": " + std::to_string(r.rank) + ", \"entropy\": " + jnum(r.entropy, 5) +
+                         ", \"top\": " + top_json(vocab, r) + "}";
+            }
+            ppl_json = "{\"tokens_in_text\": " + std::to_string(all) + ", \"cut_to_context\": " + (cut ? "true" : "false") +
+                       ", \"scored\": " + std::to_string(n) + ", \"nll_sum\": " + jnum(sum, 9) +
+                       ", \"nll_mean\": " + jnum(sum / n, 9) + ", \"ppl\": " + jnum(std::exp(sum / n), 9) +
+                       ", \"bos\": " + (bos ? "true" : "false") + ", \"read_ms\": " + jnum(read_ms, 6) +
+                       ", \"how\": \"one pass over the text in pieces of n_ubatch, scores kept at every position; chance = "
+                       "softmax over the whole vocabulary in double at temperature 1; nll = -ln(chance); ppl = "
+                       "exp(nll_sum / scored). The first token is not scored (nothing comes before it).\""
+                       ", \"tokens\": [" + items + "]}";
+        }
+
+        // ---- 2. the question set ----
+        std::string qs_json = "[";
+        const char * tmpl = llama_model_chat_template(model, nullptr);
+        if (jqs && jqs->k == jval::ARR) {
+            for (size_t qi = 0; qi < jqs->a.size(); ++qi) {
+                const jval & q = jqs->a[qi];
+                const jval * jid = q.get("id");
+                const jval * jask = q.get("ask");
+                const jval * jans = q.get("answer");
+                if (!jask || jask->k != jval::STR) throw probe_error("each question needs \"ask\"");
+                const std::string ask = jask->s, ans = jans && jans->k == jval::STR ? jans->s : "";
+                std::string text, how;
+                if (tmpl) {
+                    llama_chat_message msg = { "user", ask.c_str() };
+                    std::vector<char> buf(ask.size() * 2 + 4096);
+                    int n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+                    if (n > (int) buf.size()) {
+                        buf.resize(n + 1);
+                        n = llama_chat_apply_template(tmpl, &msg, 1, true, buf.data(), (int32_t) buf.size());
+                    }
+                    if (n >= 0) {
+                        text.assign(buf.data(), n);
+                        how = "llama_chat_apply_template";
+                        if (!think) {   // the same empty think block as live (thinking off)
+                            const auto tt = tokenize(vocab, "<think>", false, true);
+                            if (tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED))) {
+                                text += "<think>\n\n</think>\n\n";
+                                how += " + empty <think></think> (thinking off)";
+                            }
+                        }
+                    }
+                }
+                if (how.empty()) { text = "Question: " + ask + "\nAnswer:"; how = "no chat template llama.cpp knows: plain \"Question: ...\\nAnswer:\""; }
+                const auto ptoks = tokenize(vocab, text, true, true);
+                if ((int) ptoks.size() + max_new + 1 > n_ctx) throw probe_error(fmt("question %zu has %zu tokens; with the answer it does not fit the context of %d", qi + 1, ptoks.size(), n_ctx));
+
+                // a) the model's own answer, greedy
+                const auto q0 = std::chrono::steady_clock::now();
+                llama_memory_clear(mem, true);
+                std::vector<float> last(n_vocab);
+                read(ptoks, 0, ptoks.size() - 1, [&](const float * lg, size_t) { std::copy(lg, lg + n_vocab, last.begin()); });
+                std::string steps, out_text, reason = "max";
+                int pos = (int) ptoks.size();
+                for (int w = 0; ; ++w) {
+                    row_stats r = score_row(last.data(), n_vocab, -1, K);
+                    const llama_token tok = r.top[0].first;   // greedy: the top word (ties: the lower id, as next_top_json)
+                    r.p = r.top[0].second;
+                    const double second = r.top.size() > 1 ? r.top[1].second : 0.0;
+                    std::string tj = token_json(vocab, tok, w);
+                    tj.pop_back();
+                    steps += (w ? ", " : "") + tj + ", \"p\": " + jnum(r.p, 6) + ", \"margin\": " + jnum(r.p - second, 6) +
+                             ", \"entropy\": " + jnum(r.entropy, 5) + ", \"eog\": " + (llama_vocab_is_eog(vocab, tok) ? "true" : "false") +
+                             ", \"top\": " + top_json(vocab, r) + "}";
+                    if (llama_vocab_is_eog(vocab, tok)) { reason = "end of answer"; break; }
+                    if (w >= max_new) { reason = "max"; break; }
+                    out_text += piece_of(vocab, tok, false);
+                    batch.n_tokens = 1;
+                    batch.token[0] = tok; batch.pos[0] = pos; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+                    if (llama_decode(ctx, batch) != 0) throw probe_error("llama_decode failed while writing");
+                    llama_synchronize(ctx);
+                    const float * lg = llama_get_logits_ith(ctx, -1);
+                    std::copy(lg, lg + n_vocab, last.begin());
+                    ++pos;
+                }
+                const double write_ms = ms_since(q0);
+
+                // b) the known answer, scored word by word as if the model had written it (teacher forcing)
+                std::string exp_json = "null";
+                if (!ans.empty()) {
+                    auto full = tokenize(vocab, text + ans, true, true);
+                    std::vector<llama_token> atoks;
+                    std::string split_how;
+                    if (full.size() > ptoks.size() && std::equal(ptoks.begin(), ptoks.end(), full.begin())) {
+                        atoks.assign(full.begin() + ptoks.size(), full.end());
+                        split_how = "the question and the answer tokenized together; the answer's tokens are the ones after the question's";
+                    } else {
+                        atoks = tokenize(vocab, ans, false, false);
+                        full = ptoks;
+                        full.insert(full.end(), atoks.begin(), atoks.end());
+                        split_how = "together they split differently at the seam, so the answer was tokenized on its own";
+                    }
+                    if ((int) full.size() > n_ctx) throw probe_error("the known answer does not fit the context");
+                    llama_memory_clear(mem, true);
+                    std::vector<row_stats> rows(full.size());
+                    read(full, 0, ptoks.size() - 1, [&](const float * lg, size_t p) {
+                        if (p + 1 < full.size()) rows[p + 1] = score_row(lg, n_vocab, full[p + 1], K);
+                    });
+                    double sum = 0.0;
+                    std::string items;
+                    for (size_t i = ptoks.size(); i < full.size(); ++i) {
+                        std::string tj = token_json(vocab, full[i], (int) (i - ptoks.size()));
+                        tj.pop_back();
+                        sum += rows[i].nll;
+                        items += (i > ptoks.size() ? ", " : "") + tj + ", \"p\": " + jnum(rows[i].p, 6) + ", \"rank\": " +
+                                 std::to_string(rows[i].rank) + ", \"top\": " + top_json(vocab, rows[i]) + "}";
+                    }
+                    exp_json = "{\"text\": " + json_str(ans) + ", \"nll_sum\": " + jnum(sum, 9) + ", \"p_all\": " +
+                               jnum(std::exp(-sum), 6) + ", \"split_how\": " + json_str(split_how) + ", \"tokens\": [" + items + "]}";
+                }
+                qs_json += std::string(qi ? ",\n  " : "\n  ") + "{\"id\": " + json_str(jid && jid->k == jval::STR ? jid->s : std::to_string(qi + 1)) +
+                           ", \"ask\": " + json_str(ask) + ", \"prompt_how\": " + json_str(how) + ", \"prompt_tokens\": " +
+                           std::to_string(ptoks.size()) + ", \"answer\": " + json_str(out_text) +
+                           (utf8_valid(out_text) ? "" : ", \"answer_hex\": \"" + hex(out_text) + "\"") +
+                           ", \"reason\": " + json_str(reason) + ", \"write_ms\": " + jnum(write_ms, 6) +
+                           ", \"steps\": [" + steps + "], \"known\": " + exp_json + "}";
+            }
+        }
+        qs_json += "]";
+
+        char desc[256] = { 0 };
+        llama_model_desc(model, desc, sizeof(desc));
+        o = "{\"ok\": true, \"command\": \"eval\", \"probe\": " + probe_json() + ",\n \"model\": {\"path\": " + json_str(a.model) +
+            ", \"arch\": " + json_str(arch) + ", \"desc\": " + json_str(desc) + ", \"n_vocab\": " + std::to_string(n_vocab) +
+            ", \"n_params\": " + std::to_string(llama_model_n_params(model)) + ", \"size_bytes\": " +
+            std::to_string(llama_model_size(model)) + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) +
+            ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) +
+            ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) +
+            ", \"flash_attn\": \"" + a.fa + "\", \"max\": " + std::to_string(max_new) + ", \"think\": " + (think ? "true" : "false") +
+            ", \"top\": " + std::to_string(K) + ", \"sampler\": \"greedy (the top word every time)\"}, \"load_ms\": " +
+            jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + ",\n \"perplexity\": " + ppl_json +
+            ",\n \"questions\": " + qs_json + "}\n";
+    } catch (...) {
+        cleanup();
+        throw;
+    }
+    cleanup();
+    return o;
 }
 
 // ------------------------------------------------------------------ weights
@@ -2035,6 +2941,285 @@ static std::string cmd_check(const args_t & a) {
     return "{\"ok\": true, \"command\": \"check\", \"probe\": " + probe_json() + ", \"devices\": [" + list + "]}\n";
 }
 
+// ------------------------------------------------------------------ roads
+//
+// How fast each device reads its own memory, timed with the operation that writing one word is made of: a big weight
+// table times one word's numbers (ggml_mul_mat with a single column, as in every layer of a decode step). The table is
+// of the type given (--type, the model's own), filled with real quantized rows (ggml_quantize_chunk) repeated to the
+// size asked for, so the kernel is the one llama.cpp picks for that type. The time is from ggml_backend_graph_compute,
+// which waits for the device to finish (ggml_backend_synchronize). For each card, the link (PCIe) is timed too: the
+// table is carried over with ggml_backend_tensor_set and read back with ggml_backend_tensor_get, from normal memory.
+// Nothing here is a number from a spec sheet: every speed is bytes moved / time measured, on this PC.
+
+struct road_t { size_t bytes = 0; int runs = 0, threads = 0; double best_ms = 0, median_ms = 0; std::string error; };
+
+static std::string road_json(const road_t & r) {
+    if (!r.error.empty()) return "{\"error\": " + json_str(r.error) + "}";
+    const double gb = (double) r.bytes / 1e9;
+    return "{\"bytes\": " + std::to_string(r.bytes) + ", \"runs\": " + std::to_string(r.runs) +
+           (r.threads ? ", \"threads\": " + std::to_string(r.threads) : std::string()) +
+           ", \"best_ms\": " + jnum(r.best_ms, 6) + ", \"median_ms\": " + jnum(r.median_ms, 6) +
+           ", \"gb_s_best\": " + jnum(gb / (r.best_ms / 1000.0), 5) + ", \"gb_s_median\": " + jnum(gb / (r.median_ms / 1000.0), 5) + "}";
+}
+
+static void road_times(road_t & r, const std::vector<double> & ms) {
+    std::vector<double> s = ms;
+    std::sort(s.begin(), s.end());
+    r.runs = (int) s.size();
+    r.best_ms = s.front();
+    r.median_ms = s.size() % 2 ? s[s.size() / 2] : (s[s.size() / 2 - 1] + s[s.size() / 2]) / 2;
+}
+
+// one table of `rows` rows of real quantized numbers, repeated: the first 64 rows are quantized for real, the rest copies
+static std::vector<uint8_t> road_rows(ggml_type type, int64_t k, int64_t rows) {
+    const int64_t n0 = std::min<int64_t>(64, rows);
+    std::vector<float> f((size_t) (k * n0));
+    for (size_t i = 0; i < f.size(); ++i) f[i] = (float) (std::sin(0.013 * (double) i) * std::cos(0.0007 * (double) i));
+    const size_t rb = ggml_row_size(type, k);
+    std::vector<uint8_t> one(rb * (size_t) n0);
+    ggml_quantize_chunk(type, f.data(), one.data(), 0, n0, k, nullptr);
+    return one;
+}
+
+// the read road of one device: a `bytes`-sized table of `type`, times one column, timed `want_ms` long (5 runs at least)
+static road_t road_read(ggml_backend_dev_t dev, ggml_type type, size_t bytes, int threads, road_t * to_card,
+                        road_t * from_card) {
+    road_t r;
+    const int64_t k = 4096;                                   // a row of 4096 numbers: a common width, a whole number of blocks
+    const size_t rb = ggml_row_size(type, k);
+    const int64_t rows = std::max<int64_t>(64, (int64_t) (bytes / rb));
+    ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
+    if (!be) { r.error = "llama.cpp could not start on it"; return r; }
+    if (threads > 0) {
+        auto set_threads = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(
+            ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads");
+        if (set_threads) set_threads(be, threads); else threads = 0;
+    }
+    ggml_init_params ip = { ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true };
+    ggml_context * ctx = ggml_init(ip);
+    ggml_tensor * w = ggml_new_tensor_2d(ctx, type, k, rows);
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, 1);
+    ggml_tensor * y = ggml_mul_mat(ctx, w, x);
+    ggml_cgraph * g = ggml_new_graph(ctx);
+    ggml_build_forward_expand(g, y);
+    auto done = [&]() { ggml_free(ctx); ggml_backend_free(be); };
+    if (!ggml_backend_dev_supports_op(dev, y)) { done(); r.error = std::string("it has no kernel for ") + ggml_type_name(type) + " times one column"; return r; }
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
+    if (!buf) { done(); r.error = "its memory is too full for the test table"; return r; }
+    const bool card = ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    {   // fill: 64 real rows, copied in pieces of up to 64 MiB (each piece carried over the link to a card)
+        const std::vector<uint8_t> one = road_rows(type, k, rows);
+        const size_t piece_rows = std::max<size_t>(one.size() / rb, (64u << 20) / rb / (one.size() / rb) * (one.size() / rb));
+        std::vector<uint8_t> piece(piece_rows * rb);
+        for (size_t o = 0; o < piece.size(); o += one.size()) memcpy(piece.data() + o, one.data(), std::min(one.size(), piece.size() - o));
+        const size_t total = ggml_nbytes(w);
+        ggml_backend_synchronize(be);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (size_t o = 0; o < total; o += piece.size()) ggml_backend_tensor_set(w, piece.data(), o, std::min(piece.size(), total - o));
+        ggml_backend_synchronize(be);
+        const double up = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (card && to_card) { to_card->bytes = total; road_times(*to_card, { up }); }
+        if (card && from_card) {               // read back: the same pieces, three times
+            std::vector<double> t;
+            for (int rep = 0; rep < 3; ++rep) {
+                const auto t1 = std::chrono::steady_clock::now();
+                for (size_t o = 0; o < total; o += piece.size()) ggml_backend_tensor_get(w, piece.data(), o, std::min(piece.size(), total - o));
+                t.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+            }
+            from_card->bytes = total; road_times(*from_card, t);
+        }
+        std::vector<float> xv((size_t) k);
+        for (int64_t i = 0; i < k; ++i) xv[(size_t) i] = (float) std::cos(0.05 * (double) i);
+        ggml_backend_tensor_set(x, xv.data(), 0, ggml_nbytes(x));
+    }
+    std::vector<double> t;
+    double spent = 0;
+    ggml_status st = GGML_STATUS_SUCCESS;
+    for (int rep = 0; rep < 2 && st == GGML_STATUS_SUCCESS; ++rep) st = ggml_backend_graph_compute(be, g);   // warm-up
+    while (st == GGML_STATUS_SUCCESS && (t.size() < 5 || (spent < 1000 && t.size() < 200))) {
+        const auto t0 = std::chrono::steady_clock::now();
+        st = ggml_backend_graph_compute(be, g);
+        const double m = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        t.push_back(m);
+        spent += m;
+    }
+    if (st != GGML_STATUS_SUCCESS) r.error = "llama.cpp could not finish the test on it";
+    else { r.bytes = ggml_nbytes(w); r.threads = threads; road_times(r, t); }
+    ggml_backend_buffer_free(buf);
+    done();
+    return r;
+}
+
+static ggml_type type_by_name(const std::string & name) {
+    std::string want = name;
+    for (char & c : want) c = (char) tolower((unsigned char) c);
+    for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+        const char * n = ggml_type_name((ggml_type) i);
+        if (!n || ggml_get_type_traits((ggml_type) i)->blck_size == 0) continue;
+        std::string have = n;
+        for (char & c : have) c = (char) tolower((unsigned char) c);
+        if (have == want) return (ggml_type) i;
+    }
+    throw probe_error("roads: no ggml type called '" + name + "'");
+}
+
+static std::string cmd_roads(const args_t & a) {
+    load_backends(a);
+    ggml_type type = type_by_name(a.type.empty() ? "q4_K" : a.type);
+    std::string type_note;
+    if (ggml_quantize_requires_imatrix(type) || 4096 % ggml_blck_size(type) != 0) {
+        type_note = std::string(ggml_type_name(type)) + " needs an importance matrix to be made, so q4_K was timed instead";
+        type = GGML_TYPE_Q4_K;
+    }
+    const size_t want = (size_t) std::max(64, a.mib) << 20;
+    // the threads a llama.cpp context uses when nobody sets them (Live sets none): llama_context_default_params
+    const int live_threads = (int) llama_context_default_params().n_threads;
+    const int all_threads = (int) std::thread::hardware_concurrency();
+    std::string list;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        const auto type_d = ggml_backend_dev_type(d);
+        if (type_d == GGML_BACKEND_DEVICE_TYPE_ACCEL) continue;
+        const std::string reg = ggml_backend_reg_name(ggml_backend_dev_backend_reg(d));
+        if (!a.backend.empty() && reg != a.backend && type_d != GGML_BACKEND_DEVICE_TYPE_CPU) continue;
+        size_t fr = 0, tot = 0;
+        ggml_backend_dev_memory(d, &fr, &tot);
+        size_t bytes = want;
+        if (fr && fr / 4 < bytes) bytes = fr / 4;            // never more than a quarter of what is free
+        std::string o = "{\"name\": " + json_str(ggml_backend_dev_name(d)) + ", \"description\": " +
+                        json_str(ggml_backend_dev_description(d)) + ", \"type\": \"" + dev_type_name(type_d) +
+                        "\", \"backend\": " + json_str(reg) + ", \"memory_free_bytes\": " + std::to_string(fr);
+        if (bytes < (64u << 20)) {
+            o += ", \"read\": {\"error\": \"less than 64 MiB of its memory is free\"}}";
+        } else if (type_d == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            const int n1 = a.threads > 0 ? a.threads : live_threads;
+            o += ", \"read\": " + road_json(road_read(d, type, bytes, n1, nullptr, nullptr));
+            if (all_threads > 0 && all_threads != n1)
+                o += ", \"read_all_threads\": " + road_json(road_read(d, type, bytes, all_threads, nullptr, nullptr));
+            o += "}";
+        } else {
+            road_t up, down;
+            const road_t r = road_read(d, type, bytes, 0, &up, &down);
+            o += ", \"read\": " + road_json(r);
+            if (r.error.empty()) o += ", \"link\": {\"to_card\": " + road_json(up) + ", \"from_card\": " + road_json(down) + "}";
+            o += "}";
+        }
+        list += (list.empty() ? "" : ", ") + o;
+    }
+    return "{\"ok\": true, \"command\": \"roads\", \"probe\": " + probe_json() + ", \"type\": " +
+           json_str(ggml_type_name(type)) + (type_note.empty() ? "" : ", \"type_note\": " + json_str(type_note)) +
+           ", \"row_values\": 4096, \"live_threads\": " + std::to_string(live_threads) + ", \"all_threads\": " +
+           std::to_string(all_threads) + ", \"devices\": [" + list + "]}\n";
+}
+
+// ------------------------------------------------------------------ devices
+
+static std::string cmd_devices(const args_t & a) {
+    load_backends(a);
+    return "{\"ok\": true, \"command\": \"devices\", \"probe\": " + probe_json() + ", \"devices\": " + devices_json() + "}\n";
+}
+
+// ------------------------------------------------------------------ chat
+
+//   icecore-probe chat -m MODEL --file REQUEST.json
+// REQUEST: {"messages": [{"role": "user", "content": "..."}, ...]}. Loads the vocabulary only (no weights), then
+// renders the messages twice, thinking on and thinking off, with the same steps as a Live request (cmd_live: the
+// model's template through llama_chat_apply_template, then the empty think block when thinking is off), and cuts each
+// render into tokens as Live does (add special tokens, parse special tokens). It also names every built-in llama.cpp
+// template that gives the same text, so a page can say which one llama.cpp matched to the file's own template.
+
+static std::string chat_render(const char * tmpl, const std::vector<llama_chat_message> & cm, size_t total) {
+    std::vector<char> buf(total * 2 + 4096);
+    int n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+    if (n > (int) buf.size()) {
+        buf.resize(n + 1);
+        n = llama_chat_apply_template(tmpl, cm.data(), cm.size(), true, buf.data(), (int32_t) buf.size());
+    }
+    if (n < 0) return std::string("\x01");   // llama.cpp does not know this template
+    return std::string(buf.data(), n);
+}
+
+static std::string attr_name(const llama_vocab * vocab, llama_token id) {
+    const auto at = llama_vocab_get_attr(vocab, id);
+    if (at & LLAMA_TOKEN_ATTR_CONTROL) return "control";
+    if (at & LLAMA_TOKEN_ATTR_USER_DEFINED) return "user_defined";
+    if (at & LLAMA_TOKEN_ATTR_BYTE) return "byte";
+    if (at & LLAMA_TOKEN_ATTR_UNKNOWN) return "unknown";
+    return "normal";
+}
+
+static std::string cmd_chat(const args_t & a) {
+    if (a.file.empty()) throw probe_error("chat needs --file REQUEST.json");
+    const std::string src = read_file(a.file);
+    jreader jr(src);
+    const jval req = jr.value();
+    const jval * msgs = req.get("messages");
+    if (!msgs || msgs->k != jval::ARR || msgs->a.empty()) throw probe_error("chat needs \"messages\": a list of {role, content}");
+    load_backends(a);
+    llama_model * model = load_model(a, true, 0);
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const char * tmpl = llama_model_chat_template(model, nullptr);
+    if (!tmpl) {
+        llama_model_free(model);
+        throw probe_error("the model file has no chat template (tokenizer.chat_template)");
+    }
+    std::vector<std::string> roles, contents;
+    for (auto & m : msgs->a) {
+        const jval * r = m.get("role");
+        const jval * c = m.get("content");
+        if (!r || !c) { llama_model_free(model); throw probe_error("each message needs role and content"); }
+        roles.push_back(r->s);
+        contents.push_back(c->s);
+    }
+    std::vector<llama_chat_message> cm;
+    size_t total = 0;
+    for (size_t k = 0; k < roles.size(); ++k) { cm.push_back({ roles[k].c_str(), contents[k].c_str() }); total += contents[k].size(); }
+    const std::string base = chat_render(tmpl, cm, total);
+    if (base == "\x01") {
+        llama_model_free(model);
+        throw probe_error("llama.cpp's built-in chat templates do not know this model's template");
+    }
+    // which built-in templates give the same text (llama_chat_apply_template takes a name as well as a template)
+    std::vector<const char *> names(256);
+    const int32_t nn = llama_chat_builtin_templates(names.data(), names.size());
+    std::string same;
+    for (int32_t k = 0; k < nn && k < (int32_t) names.size(); ++k) {
+        if (chat_render(names[k], cm, total) == base) same += std::string(same.empty() ? "" : ", ") + json_str(names[k]);
+    }
+    // thinking off: the same rule as Live (cmd_live), the empty think block when <think> is one special token
+    const auto tt = tokenize(vocab, "<think>", false, true);
+    const bool think_tok = tt.size() == 1 && (llama_vocab_get_attr(vocab, tt[0]) & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED));
+    std::string renders;
+    for (int think = 1; think >= 0; --think) {
+        std::string text = base, how = "llama_chat_apply_template";
+        if (!think && think_tok) {
+            text += "<think>\n\n</think>\n\n";
+            how += " + empty <think></think> (thinking off)";
+        }
+        const auto toks = tokenize(vocab, text, true, true);
+        std::string tl;
+        for (size_t i = 0; i < toks.size(); ++i) {
+            std::string tj = token_json(vocab, toks[i]);
+            tj.pop_back();
+            tl += (i ? ", " : "") + tj + ", \"attr\": " + json_str(attr_name(vocab, toks[i])) + "}";
+        }
+        renders += std::string(renders.empty() ? "" : ",\n  ") + "{\"think\": " + (think ? "true" : "false") +
+                   ", \"text\": " + json_str(text) + ", \"how\": " + json_str(how) + ", \"n_tokens\": " +
+                   std::to_string(toks.size()) + ", \"tokens\": [" + tl + "]}";
+    }
+    std::string o = "{\"ok\": true, \"command\": \"chat\", \"probe\": " + probe_json() + ",\n \"model\": " +
+                    json_str(a.model) + ", \"arch\": " + json_str(meta(model, "general.architecture")) +
+                    ", \"n_vocab\": " + std::to_string(llama_vocab_n_tokens(vocab)) +
+                    ", \"add_bos\": " + (llama_vocab_get_add_bos(vocab) ? "true" : "false") +
+                    ", \"think_token\": " + (think_tok ? "true" : "false") +
+                    ",\n \"template_chars\": " + std::to_string(strlen(tmpl)) + ", \"builtin_same\": [" + same + "]" +
+                    ",\n \"same_as\": \"a Live request with messages (cmd_live): llama_chat_apply_template, the empty think "
+                    "block for thinking off, tokenize with add_special and parse_special\",\n \"renders\": [\n  " +
+                    renders + "]}\n";
+    llama_model_free(model);
+    return o;
+}
+
 // ------------------------------------------------------------------ main
 
 int main(int argc, char ** argv) {
@@ -2049,7 +3234,7 @@ int main(int argc, char ** argv) {
         const auto av = utf8_argv(argc, argv);
         if (av.size() >= 2 && (av[1] == "--help" || av[1] == "-h" || av[1] == "help")) {
             write_out("", "{\"ok\": true, \"command\": \"help\", \"probe\": " + probe_json() +
-                          ", \"commands\": [\"tokenize\", \"trace\", \"live\", \"weights\", \"check\", \"version\"]}\n");
+                          ", \"commands\": [\"tokenize\", \"chat\", \"trace\", \"live\", \"weights\", \"check\", \"devices\", \"eval\", \"roads\", \"version\"]}\n");
             return 0;
         }
         if (av.size() >= 2 && av[1] == "version") {
@@ -2066,7 +3251,11 @@ int main(int argc, char ** argv) {
         else if (a.cmd == "live") o = cmd_live(a);
         else if (a.cmd == "weights") o = cmd_weights(a);
         else if (a.cmd == "check") o = cmd_check(a);
-        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, trace, live, weights or check");
+        else if (a.cmd == "devices") o = cmd_devices(a);
+        else if (a.cmd == "chat") o = cmd_chat(a);
+        else if (a.cmd == "eval") o = cmd_eval(a);
+        else if (a.cmd == "roads") o = cmd_roads(a);
+        else throw probe_error("unknown command '" + a.cmd + "'; use tokenize, chat, trace, live, eval, weights, check, devices or roads");
         if (a.cmd == "check") claim_answer();
         write_out(out_path, o);
         if (a.cmd == "check") stop_now(0);
