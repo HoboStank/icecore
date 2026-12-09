@@ -9,6 +9,11 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 
 ### Added
 
+- **Floor 9, helpers in the shop** (retrieval, tool calls, agents), its own room in the building. One question run
+  four ways through Live: alone, with notes from a small filing cabinet pasted in, with a calculator the model can call,
+  and as an agent that can look things up and calculate in turn. Each step shows how big the envelope got, how much of
+  it the notepad already held, and what the model wrote; the bill compares the helpers' cost (words read and written,
+  the notepad's real size, time). Answers are graded against the number worked out from the notes.
 - **Floor 10, the renovation** (LoRA), its own room in the building. Pick an adapter, and the base model and the
   adapter at half and full strength each carry on the same words, side by side, with where each one leaves the base
   model's path. The base model's answer is also scored at every strength, word by word (click a word for each
