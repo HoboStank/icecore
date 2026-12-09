@@ -192,6 +192,12 @@ def grade(answer, known):
         "the answer contains the known answer as whole words, ignoring case and punctuation"
 
 
+def roads(type_name="q4_K", mib=512, home=None, timeout=300):
+    """Floor 0, the memory roads (icecore-probe `roads`, no model loaded): how fast each device reads its own memory,
+    timed with one table times one column (the step writing a word is made of), and each card's link."""
+    return run(["roads", "--type", str(type_name), "--mib", int(mib)], home=home, timeout=timeout)
+
+
 def trace(model, prompt, home=None, ngl=99, top=10, chat=False, ctx=2048, batch=512, ubatch=512, flash_attn="auto",
           n_cpu_moe=0, override_tensor="", threads=0, split="server", all_outputs=False, check=True, timeout=1800):
     """One prompt through the model: tokens, per-layer router picks and output sizes, top-K next words.

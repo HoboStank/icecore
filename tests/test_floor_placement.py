@@ -22,7 +22,7 @@ def test_in_build_order_and_registered():
 
 
 def test_the_probe_sends_every_table_by_place():
-    fn = lines("probe/icecore-probe.cpp", 929, 971)
+    fn = lines("probe/icecore-probe.cpp", 934, 990)
     assert fn.startswith("static std::string weights_json(")
     assert '\\"tables\\": {' in fn
     assert "web/src/floor_placement.js" in read("probe/README.md")

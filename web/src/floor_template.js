@@ -11,9 +11,9 @@
 
 const TP = { el: null, q: null, res: null, busy: false, err: "", think: false, showFile: false };
 const TP_SRC = {
-  live: "probe/icecore-probe.cpp:1828-1848 (cmd_live: llama_chat_apply_template, then the empty think block for thinking off)",
-  chat: "probe/icecore-probe.cpp:2484-2554 (cmd_chat: the same render, thinking on and off, cut into tokens, and the built-in templates that match)",
-  builtin: "probe/icecore-probe.cpp:2515-2520 (llama_chat_builtin_templates: each one tried on the same messages)",
+  live: "probe/icecore-probe.cpp:1848-1868 (cmd_live: llama_chat_apply_template, then the empty think block for thinking off)",
+  chat: "probe/icecore-probe.cpp:2675-2745 (cmd_chat: the same render, thinking on and off, cut into tokens, and the built-in templates that match)",
+  builtin: "probe/icecore-probe.cpp:2706-2711 (llama_chat_builtin_templates: each one tried on the same messages)",
   route: "helper/icecore/api.py:278-286 (POST /api/chat; the file's own template text is read from the file by the helper)",
 };
 

@@ -680,3 +680,29 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
 .ev-pass { display: inline-block; font-size: 11px; padding: 0 7px; border-radius: 9px; font-weight: 600; text-transform: uppercase; }
 .ev-pass.ok { background: rgba(95,211,160,.18); color: var(--exp); } .ev-pass.no { background: rgba(240,143,174,.15); color: var(--s3); }
 .ev-small { font-size: 12px; line-height: 1.45; }
+/* ---- floor 0: the ground (floor_machine.js) ---- */
+.mc-room h1 { margin-bottom: 2px; }
+.mc-room .card { margin: 0 0 12px; padding: 12px 14px; }
+.mc-h { font-family: var(--display); font-size: 12.5px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--ink); margin: 0 0 8px; }
+.mc-h .dim { text-transform: none; letter-spacing: 0; font-family: inherit; margin-left: 6px; }
+.mc-facts { display: flex; gap: 10px; flex-wrap: wrap; margin: 6px 0 10px; }
+.mc-fact { padding: 6px 12px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--line); display: flex; flex-direction: column; font-size: 12px; }
+.mc-fact span { color: var(--dim); } .mc-fact b { font-weight: 500; font-size: 14px; }
+.mc-ask { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12.5px; }
+.mc-st { flex-basis: 100%; min-height: 1.4em; color: var(--dim); }
+.mc-dev { padding: 8px 0; border-top: 1px solid rgba(36,68,90,.6); }
+.mc-dname { font-size: 12.5px; margin-bottom: 4px; }
+.mc-lane { display: grid; grid-template-columns: 17em minmax(0, 1fr) 7.5em; gap: 10px; align-items: center; font-size: 12.5px; margin: 3px 0; }
+.mc-lane > span:first-child { color: var(--dim); }
+.mc-road { height: 14px; border-radius: 7px; background: repeating-linear-gradient(90deg, var(--bg) 0 14px, var(--bg2) 14px 18px); overflow: hidden; }
+.mc-road i { display: block; height: 100%; border-radius: 7px; position: relative; background: linear-gradient(90deg, rgba(var(--s0-rgb),.25), var(--s0)); }
+.mc-lane.rd2 .mc-road i { background: linear-gradient(90deg, rgba(169,155,240,.25), var(--s1)); }
+.mc-lane.lk .mc-road i { background: linear-gradient(90deg, rgba(240,168,102,.25), var(--full)); }
+.mc-truck { position: absolute; right: 2px; top: 3px; width: 8px; height: 8px; border-radius: 2px; background: var(--ink); animation: mc-go 1.6s linear infinite; }
+@keyframes mc-go { from { transform: translateX(-60px); opacity: 0; } 30% { opacity: 1; } to { transform: translateX(0); } }
+.mc-bar { position: relative; height: 54px; background: var(--bg); border-radius: 8px; margin: 6px 0 4px; }
+.mc-lim { height: 26px; border-radius: 8px 0 0 8px; background: linear-gradient(90deg, rgba(95,211,160,.15), rgba(95,211,160,.45)); border-right: 3px solid var(--exp); display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; font-size: 12.5px; white-space: nowrap; }
+.mc-dot { position: absolute; top: 30px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; font-size: 11.5px; white-space: nowrap; }
+.mc-dot i { width: 10px; height: 10px; border-radius: 50%; background: var(--s2); box-shadow: 0 0 8px var(--s2); }
+.mc-small { font-size: 12px; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) { .mc-truck { animation: none; } }

@@ -37,14 +37,14 @@ def test_note_size_comes_from_the_file_and_f16():
     # the probe leaves llama.cpp's note types as they are (no type_k / type_v anywhere in it)
     probe = read("probe/icecore-probe.cpp")
     assert "type_k" not in probe and "type_v" not in probe
-    assert "llama_context_default_params()" in lines("probe/icecore-probe.cpp", 1693, 1702)
+    assert "llama_context_default_params()" in lines("probe/icecore-probe.cpp", 1712, 1721)
 
 
 def test_cited_lines_say_what_the_room_says():
     assert "CTX = 8192" in lines("helper/icecore/live.py", 27, 27)
     assert 'setdefault("-c", str(CTX))' in lines("helper/icecore/live.py", 169, 169)
-    assert "cp.swa_full = false" in lines("probe/icecore-probe.cpp", 1698, 1698)
-    done = lines("probe/icecore-probe.cpp", 1955, 1964)
+    assert "cp.swa_full = false" in lines("probe/icecore-probe.cpp", 1717, 1717)
+    done = lines("probe/icecore-probe.cpp", 1975, 1984)
     for name in ("llama_memory_seq_pos_min", "llama_memory_seq_pos_max", "llama_state_seq_get_size", '\\"memory\\"', '\\"state_bytes\\"'):
         assert name in done, name
     assert "reused_tokens" in read("probe/icecore-probe.cpp")

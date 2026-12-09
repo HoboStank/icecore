@@ -202,7 +202,7 @@ died), it ends too.
 Events:
 
     {"event": "ready", "probe", "model": {..., "n_expert", "router_ends_found", "no_rollback"}, "settings", "devices",
-     "weights_on", "load_ms"}
+     "weights_on", "tables_on", "load_ms"}
     {"event": "step", "phase": "read",  "pos", "token": {"id", "piece"}, "experts", "weights", ("out_norm")}
     {"event": "step", "phase": "read-end", "pos", "next": [{"id", "piece", "prob"}], "chosen": {"id", "piece"}}
     {"event": "step", "phase": "write", "pos", "token", "experts", "weights", ("out_norm"), "next", "chosen"}
@@ -253,6 +253,19 @@ node, every head, through the eval callback. Live's own context and memory are n
 - `outside`: the most any head gave to cells after the word. The mask makes it zero; it is sent so a page can check that.
 - `sum_min` / `sum_max`: each head's row sum. It is 1, unless the model keeps an attention sink.
 - The ready event's `probe.features` lists `attn`; the helper (`POST /api/live/attn`) checks it first.
+
+### `roads [--type q4_K] [--mib 512]`
+The memory roads (floor 0). No model is loaded. On each device a table of `--type` (the open model's biggest
+storage type) times one column, rows of 4096 numbers, about `--mib` MiB in all: the very step writing one word is
+made of, run with `ggml_backend_graph_compute` and timed. For a card the link is timed too (`ggml_backend_tensor_set`
+and `ggml_backend_tensor_get`). The processor is timed with llama.cpp's default thread count (what Live uses, since
+Live never passes `--threads`) and again with every thread.
+
+    {"ok": true, "command": "roads", "type": "q4_K", "row_values": 4096, "live_threads", "all_threads",
+     "devices": [{"name", "description", "type", "read": {"bytes", "runs", "threads", "best_ms", "median_ms",
+                  "gb_s_best", "gb_s_median"}, "read_all_threads" (processor), "link": {"to_card", "from_card"} (card)}]}
+
+`tables_on` in the `ready` event lists every table the graph used, by the place it was read from.
 
 ### `weights -m MODEL -t TENSOR --rows i,j,...`
 Real rows of a tensor straight from the file (the GGUF header is read with ggml's `gguf` reader; no model load),
