@@ -97,7 +97,7 @@ function svServe() {
   box.innerHTML = `<div class="card"><div class="sv-h">Reading and writing, measured apart <span class="dim">your prompt, ${esc(sv.prompt_how)}</span></div>
     <div class="sv-two">
       <div class="sv-big rd"><span>reading the prompt</span><b>${svTok(rd_.tok_s, how(rd_, "words read ÷ time"))}</b>
-        <small>${ms(fmt(rd_.tokens), "the prompt's tokens, counted by the probe")} words in ${ms(fmt(rd_.calls), "llama_decode calls the probe made")} trips</small></div>
+        <small>${ms(fmt(rd_.tokens), "the prompt's tokens, counted by the probe")} words in ${ms(fmt(rd_.calls), "llama_decode calls the probe made")} ${rd_.calls === 1 ? "trip" : "trips"}</small></div>
       <div class="sv-vs">${ratio ? wk(ratio.toFixed(ratio >= 10 ? 0 : 1) + "×", `${rd_.tok_s.toFixed(1)} ÷ ${wr.tok_s.toFixed(1)}`) : na("no word was written")}<span>faster</span></div>
       <div class="sv-big wr"><span>writing the answer</span><b>${wr.tok_s ? svTok(wr.tok_s, how(wr, "words written ÷ time")) : na("no word was written")}</b>
         <small>${ms(fmt(wr.tokens), "words written, one llama_decode each")} words, one trip each; stopped: <span data-nonum="word">${esc(sv.reason)}</span></small></div>

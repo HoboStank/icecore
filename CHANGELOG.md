@@ -7,6 +7,10 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+## [1.2.0] - not released yet (test version: 1.2.0rc2)
+
+The building: a new home screen that draws local AI as twelve floors, and a room of its own for every one of them.
+
 ### Added
 
 - **Floor 9, helpers in the shop** (retrieval, tool calls, agents), its own room in the building. One question run
@@ -59,6 +63,12 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   (floors not started are scaffolding), **Finished** shows every floor built. Click a floor to walk in: each floor
   links to the pages that already show it and says what is not built yet. New floors plug in with one call
   (`registerFloor`, `web/src/floors.js`).
+- The dice tray (floor 7): how the next word is picked, on your own model. Your model's real chances for the next word,
+  then what each of llama.cpp's samplers does to them, one at a time (top-k, top-p, temperature), and the seeded die
+  itself: roll it once or a thousand times, see the tally, and write the same answer greedy and with your dials, side by
+  side. Open it from Live's "next word" box, or at `#/dice`. It needs icecore-probe 1.2.0.
+- icecore-probe 1.2.0 also has a `dice` request in `live` (llama.cpp's samplers one at a time on the real scores, and the die
+  thrown as often as asked), and `top_k` and `top_p` for answers written with a temperature.
 
 ## [1.1.0] - 2026-12-09
 
@@ -91,12 +101,6 @@ Bigger models on smaller cards.
   example without a word.
 - "Start here" is no longer cut off at some window widths.
 - Live's longer messages are shown in full.
-- The dice tray (floor 7): how the next word is picked, on your own model. Your model's real chances for the next word,
-  then what each of llama.cpp's samplers does to them, one at a time (top-k, top-p, temperature), and the seeded die
-  itself: roll it once or a thousand times, see the tally, and write the same answer greedy and with your dials, side by
-  side. Open it from Live's "next word" box, or at `#/dice`. It needs the new icecore-probe below.
-- icecore-probe 1.1.0: a `dice` request in `live` (llama.cpp's samplers one at a time on the real scores, and the die
-  thrown as often as asked), and `top_k` and `top_p` for answers written with a temperature.
 - The README has a short "Support icecore" section, with links to GitHub Sponsors and Ko-fi. The app itself has not changed.
 
 ## [1.0.1] - 2026-12-08
