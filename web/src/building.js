@@ -273,6 +273,8 @@ function bdInfoFloor(n) {
     <h3>Not built yet</h3>
     <ul class="bd-ul">${f.next.map(t => `<li>${t}</li>`).join("")}</ul>
     ${BD.floor === n && !f.links.length ? "" : `<h3>Go</h3><div class="btns">${BD.floor === n ? "" : `<a class="btn primary" href="#/floor/${n}">Walk in</a>`}${f.links.map(([t, h]) => `<a class="btn" href="${h}">${esc(t)}</a>`).join("")}</div>`}`;
+  // inside the floor, its module can add to the panel (floor 6: the Chat tab, first)
+  if (BD.floor === n && room && typeof FLOOR_MODS[n].info === "function") FLOOR_MODS[n].info($("#info"));
 }
 
 // ---- the building page ----
