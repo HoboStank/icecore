@@ -14,7 +14,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 ### Changed
 - **Floor 10, the renovation:** the line on reading the answer in one pass now says why it can differ from writing it
   word by word by a few points: with quantized tables llama.cpp rounds a batch of words differently than one word at a
-  time. On Qwen3 0.6B Q8_0 the gap was 3.60 points; on an F16 copy of the same model, 0.02.
+  time. On Qwen3 0.6B Q8_0 the gap was 3.60 points; on an F16 copy of the same model, 0.02; on the expert model
+  Qwen3 30B A3B Q4_K_M, 17.18.
 
 ## [1.2.0] - 2026-12-11
 
