@@ -7,7 +7,7 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-## [1.2.0] - not released yet
+## [1.2.0] - 2026-12-11
 
 The building: a new home screen that draws local AI as twelve floors, and a room of its own for every one of them.
 
