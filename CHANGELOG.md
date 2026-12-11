@@ -20,7 +20,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 ### Fixed
 - **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
   (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
-  It now starts from the opened model's own adapter, and clears the answers of the model before.
+  It now starts from the opened model's own adapter, and clears the answers of the model before. A run still going
+  when the model or the adapter changes is dropped, so its answers never show up in the wrong room.
 
 ## [1.2.0] - 2026-12-11
 

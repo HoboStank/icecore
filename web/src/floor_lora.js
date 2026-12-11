@@ -90,11 +90,17 @@ async function loRun() {
   if (LO.busy) return;
   LO.prompt = $("#lo-p", LO.el).value; LO.lora = $("#lo-a", LO.el).value; LO.top = +$("#lo-s", LO.el).value || 1;
   LO.busy = true; LO.err = ""; LO.w = -1; loStatus();
+  const ask = { id: STATE.modelId, lora: LO.lora };
+  let res = null, err = "";
   try {
-    const job = await API.post("/api/lora", { id: STATE.modelId, lora: LO.lora, prompt: LO.prompt, scales: LO_SETS[LO.top], max: 40 });
-    LO.res = await pollJob(job);
-  } catch (e) { LO.err = e.message; }
+    const job = await API.post("/api/lora", { id: ask.id, lora: ask.lora, prompt: LO.prompt, scales: LO_SETS[LO.top], max: 40 });
+    res = await pollJob(job);
+  } catch (e) { err = e.message; }
   LO.busy = false;
+  // a run that ends after the model or the adapter changed belongs to the room before: drop it, never draw it here
+  if (STATE.modelId !== ask.id || LO.lora !== ask.lora) { loStatus(); return; }
+  if (res) LO.res = res;
+  LO.err = err;
   if (LO.el) { loStatus(); if (LO.res) loDraw(); }
 }
 function loStatus() {
