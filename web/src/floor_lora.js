@@ -166,7 +166,8 @@ function loSame(r, base) {
   if (!base || !S.length) { box.innerHTML = `<div class="lo-h">The same words, both ways</div><p class="lo-small">The base model wrote nothing to score.</p>`; return; }
   const at0 = S.find(x => x.scale === 0), full = S[S.length - 1];
   const words = at0.words;
-  // the one-pass reading against writing word by word: the same weights, so any gap is rounding in the sums
+  // the one-pass reading against writing word by word: the same weights, so any gap is rounding. With quantized tables
+  // the batch path rounds differently: Qwen3 0.6B Q8_0 on the CPU gave 3.60 points, its F16 copy 0.02, one word per batch 0
   const gap = Math.max(...words.map((w, i) => Math.abs(w.p - (base.steps[i] ? base.steps[i].p : w.p))));
   let up = 0, down = 0, big = null;
   words.forEach((w, i) => { const d = full.words[i].p - w.p; if (d > 0.005) up++; else if (d < -0.005) down++; if (!big || Math.abs(d) > Math.abs(big.d)) big = { i, d }; });
@@ -183,7 +184,9 @@ function loSame(r, base) {
     <p class="lo-small">At ${full.scale === 1 ? "full strength" : "strength " + full.scale} the adapter is surer of ${ms(fmt(up), "words whose chance rose by more than half a point at the top strength")} of the base model's words and
       less sure of ${ms(fmt(down), "words whose chance fell by more than half a point at the top strength")}. Reading the answer in one pass gives the same chances
       as writing it word by word to within ${ms((gap * 100).toFixed(2) + " points", "the largest difference, at no adapter, between the chance of each word when it was written and when the whole answer was read in one pass")}:
-      the same sums, added up in a different order.</p>`;
+      ${gap >= 0.005 ? `the gap is rounding, not another model. llama.cpp works out a batch of words with other rounding than one word
+      at a time, and with quantized tables (most GGUF files) that can move a chance by a few points. With F16 tables, or one word
+      at a time, the two agree almost exactly.` : "the same sums, added up in a different order."}</p>`;
   for (const b of box.querySelectorAll(".lo-chip")) b.onclick = () => { LO.w = +b.dataset.k; loSame(r, base); };
   const pick = $("#lo-pick", LO.el);
   pick.innerHTML = `<div class="lo-ph">word ${ms(fmt(i + 1), "its place in the base model's answer")}: ${loWord(words[i].piece || "")}</div>
