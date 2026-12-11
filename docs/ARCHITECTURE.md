@@ -29,11 +29,13 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   shortcut.py   the desktop shortcut the start script makes on the first run
   winrt.py      Windows only: checks for Microsoft's Visual C++ runtime that llama.cpp and icecore-probe need
   cardcheck.py  what the pages say when llama.cpp's build can't run on this card
-  netlog.py     the helper's own connection log (every outgoing connection, with reason)
+  netlog.py     the helper's own connection log (every outgoing connection, with the line of icecore that asked)
+  replay.py     the tapes: downloads pinned runs of the Harness Leaderboard on a click, reads one run call by call
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
 web/src/                                the pages (template, css, js); tools/build.py makes web/dist/index.html
   floors.js     the building's twelve floors (docs/roadmap/ROADMAP.md) and registerFloor(), where a new floor plugs in
   building.js   the building: the home screen (#/building) and each floor's page (#/floor/N)
+  floor_tapes.js  floor 9's second room, the tapes (#/tapes)
 tools/check_forbidden.py                fails the build on private words (M0-2)
 tools/check_real.py                     fails the build on RNGs, "PRETEND", or a number without its kind (M7-1)
 tests/                                  pytest
@@ -205,3 +207,20 @@ table from `docs/roadmap/ROADMAP.md`. A page with no address opens it.
 - Today / Finished (kept in localStorage): Today hatches partly built floors and draws floors not started as
   scaffolding; Finished lights every floor and window.
 - The prompt on the building is the user's own text (marked `data-nonum`). Floors 3 to 5 hand it to Follow one word.
+
+## The tapes (helper/icecore/replay.py, web/src/floor_tapes.js)
+Floor 9's second room, `#/tapes`: two real coding agents around the same open model on the same task, replayed call by
+call from the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)'s public files
+(Apache-2.0). Nothing runs: the runs happened on Hugging Face's servers.
+- `PACKS` lists the runs icecore offers: release, task, model, and per run its path in the bucket and each file's size
+  and sha256. Only this list ships; the files (about 0.6 MB for the first pack) are downloaded when the user clicks,
+  into `<home>/data/replay/<release>/<trial id>/`, and kept only if size and sha256 match.
+- A run is read from the board's own files, the same for every harness: the meter (`agent/hlb-meter.jsonl`: one line
+  per model call, with the tokens the provider reported) and the record (`hlb-record.jsonl`: every request and answer,
+  hash-chained; the chain is checked and a break is shown). The harness's trajectory (`agent/trajectory.json`, ATIF)
+  only fills in the full text of tool results. `verifier/ctrf.json` gives the tests, shown only once the tape reaches
+  the end.
+- Routes: `GET /api/replay/packs`, `POST /api/replay/fetch` (a job, polled with `/api/job`), `POST /api/replay/remove`,
+  `GET /api/replay/run?pack=&trial=`.
+- Numbers from a run's files are `rd` with the label "Read from the run's files" (`num()`'s optional label). Text from a
+  run is shown as plain text (`esc`), never as HTML; `tests/test_floor_tapes.py` checks every run field the page uses.

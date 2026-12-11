@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import diff, fit, live, netlog, probe, runner
+from . import diff, fit, live, netlog, probe, replay, runner
 from .gguf import read_gguf, value_to_json
 
 BIG = 64
@@ -57,7 +57,7 @@ class Jobs:
             try:
                 job["result"] = fn(lambda done, total=None: job.__setitem__("progress", [done, total]))
                 job["state"] = "done"
-            except (live.LiveError, probe.ProbeError) as e:      # written for the page: no code name in front
+            except (live.LiveError, probe.ProbeError, replay.ReplayError) as e:      # written for the page: no code name in front
                 job["error"] = str(e)
                 job["state"] = "failed"
             except Exception as e:  # shown on the page in plain words
@@ -390,6 +390,24 @@ def register(app):
         return cur
     app.route("GET", "/api/project/notes", notes_get)
     app.route("POST", "/api/project/notes", notes_post)
+
+    # ---- the tapes (floor 9): coding-agent runs from the Harness Leaderboard, downloaded on a click ----
+    def replay_guard(fn):
+        def go(q, b):
+            try:
+                return fn(q, b)
+            except replay.ReplayError as e:
+                return 404, {"error": str(e)}
+        return go
+    app.route("GET", "/api/replay/packs", lambda q, b: {"packs": replay.packs(home)})
+
+    def replay_fetch(q, b):
+        name = str(b.get("pack", ""))
+        replay.check_pack(name)               # an unknown pack is refused here, before a job starts
+        return jobs.start("replay-fetch", lambda prog: replay.fetch(home, name, prog))
+    app.route("POST", "/api/replay/fetch", replay_guard(replay_fetch))
+    app.route("POST", "/api/replay/remove", replay_guard(lambda q, b: replay.remove(home, str(b.get("pack", "")))))
+    app.route("GET", "/api/replay/run", replay_guard(lambda q, b: replay.read_run(home, q.get("pack", ""), q.get("trial", ""))))
 
     def job(q, b):
         j = jobs.get(q.get("id"))

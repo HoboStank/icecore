@@ -70,7 +70,7 @@ function crumbs(r) {
     const f = FLOORS[clamp(parseInt(r.parts[1] || "0", 10) || 0, 0, 11)];
     c.splice(0, 1, ["The building", "#/building"], [`<span data-nonum="label">Floor ${f.n}</span>: ${esc(f.name)}`, location.hash]);
   }
-  const top = { building: "The building", start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here", dice: "The dice tray" }[r.view];
+  const top = { building: "The building", start: "Start: your machine", follow: "Follow one word", storage: "How it's stored", project: "Your project", live: "Live", quiz: "Quiz", help: "Start here", dice: "The dice tray", tapes: "The tapes" }[r.view];
   if (top) c.splice(0, 1, [top, "#/" + r.view]);
   // positions in the crumbs (layer 3, expert 12) are read from the file's tensor names
   $("#crumbs").innerHTML = `<span class="dim">You are here:</span> <span data-kind="read" data-tip="<b>Read from the model file</b><br>layer, expert and neuron numbers are positions in the file's tables">` +

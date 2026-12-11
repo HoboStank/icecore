@@ -10,6 +10,11 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 ### Added
 - **Floor 10, the renovation:** a choice of strengths. Besides no, half and full strength, the room can now run the
   adapter at no, full and double strength, which shows a gentle adapter's pull more clearly.
+- **Floor 9, the tapes (`#/tapes`):** two real coding agents, Pi and Mistral Vibe, around the same open model
+  (Qwen4 35B A3B) on the same task, replayed call by call from the Harness Leaderboard's public runs. Each bar is one
+  call, as tall as the prompt the model was sent; under it, the tools it called; on the right, what it wrote and what
+  came back. The tests' verdict shows when the tape reaches the end. The runs (0.6 MB) download from Hugging Face only
+  when you click, pinned by sha256.
 
 ### Changed
 - **Floor 10, the renovation:** the line on reading the answer in one pass now says why it can differ from writing it
@@ -18,6 +23,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   Qwen3 30B A3B Q4_K_M, 17.18.
 
 ### Fixed
+- **The connection log** named a line of Python's own web library as the reason for a download
+  (`client.py:1003 connect`). It now names the line of icecore's code that asked for it.
 - **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
   (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
   It now starts from the opened model's own adapter, and clears the answers of the model before. A run still going
