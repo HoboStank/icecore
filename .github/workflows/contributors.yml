@@ -1,13 +1,11 @@
-# Everyone who helps is listed in CONTRIBUTORS.md: when someone opens an issue or has a pull request merged, this adds
-# them (tools/contributors.py) and opens a pull request with the new lines. Pull requests made by this workflow don't
+# Everyone who helps is listed in CONTRIBUTORS.md: when someone opens an issue, and once a week (which also catches
+# merged pull requests), this adds them (tools/contributors.py) and opens a pull request with the new lines. Pull requests made by this workflow don't
 # start other workflows by themselves, so it starts the tests (ci) on its branch itself.
 name: contributors
 
 on:
   issues:
     types: [opened]
-  pull_request_target:          # only main's own files are checked out here, never the pull request's
-    types: [closed]
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -15,6 +13,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: read                  # without it GitHub's issue list holds only pull requests
   actions: write
 
 concurrency:
@@ -22,7 +21,6 @@ concurrency:
 
 jobs:
   update:
-    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
