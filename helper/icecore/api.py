@@ -397,3 +397,30 @@ def register(app):
     app.route("GET", "/api/job", job)
     app.route("GET", "/api/about", lambda q, b: {"home": home, "llama_dir": llama_dir(), "python": sys.version.split()[0],
                                                   "platform": sys.platform})
+
+    # ---- floor 6, look inside (at the end: other floors cite this file's lines by number) ----
+    # the notepad the running model holds (read, with its check), and one part's stored numbers as raw bytes
+    def live_kv(q, b):
+        try:
+            return live_engine.kv(b or {})
+        except live.LiveError as e:
+            return 409, {"error": str(e), "state": live_engine.state()}
+    app.route("POST", "/api/live/kv", live_kv)
+
+    def live_kv_part(q, b):
+        try:
+            data, p = live_engine.kv_part(q.get("i", -1), q.get("from", 0), q.get("rows"))
+        except KeyError as e:
+            return 404, {"error": str(e.args[0]) if e.args else "not found"}
+        except ValueError as e:
+            return 400, {"error": str(e)}
+        return 200, data, "application/octet-stream"
+    app.route("GET", "/api/live/kv/part", live_kv_part)
+
+    # the last notepad read, with its words: for a page opened later, or the notepad in its own window
+    def live_kv_last(q, b):
+        try:
+            return live_engine.kv_last()
+        except KeyError as e:
+            return 404, {"error": str(e.args[0]) if e.args else "not found"}
+    app.route("GET", "/api/live/kv", live_kv_last)

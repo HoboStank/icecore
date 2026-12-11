@@ -487,7 +487,7 @@ static std::string devices_json() {
 static std::string probe_json() {
     return std::string("{\"name\": \"icecore-probe\", \"version\": \"") + ICECORE_PROBE_VERSION +
            "\", \"llama_build\": \"" + ICECORE_LLAMA_BUILD +
-           "\", \"features\": [\"attn\", \"speed\", \"dice\", \"top_k_top_p\"]}";   // live requests this probe knows beyond 1.1.0's
+           "\", \"features\": [\"attn\", \"speed\", \"dice\", \"top_k_top_p\", \"kv\"]}";   // live requests this probe knows beyond 1.1.0's
 }
 
 static std::string piece_of(const llama_vocab * vocab, llama_token id, bool special = true) {
@@ -827,13 +827,13 @@ static bool router_end_cb(trace_state * s, const ggml_tensor * t, int il, int ra
     return true;
 }
 
-static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
+static bool kv_capture_on(); static bool kv_capture_cb(struct ggml_tensor * t, bool ask); static bool trace_cb(struct ggml_tensor * t, bool ask, void * ud) {
     auto * s = (trace_state *) ud;
     const char * name = t->name;
     const int il_topk = name_layer(name, "ffn_moe_topk-");
     int il_w = -1, rank = -1;
     for (int r = 0; r < 4 && il_w < 0; ++r) { il_w = name_layer(name, W_NAMES[r]); rank = r; }
-    const int il_out = name_layer(name, s->out_prefix.c_str());
+    const int il_out = name_layer(name, s->out_prefix.c_str()); if (kv_capture_on()) return kv_capture_cb(t, ask);   // floor 6: the notepad check
     if (ask && s->passive) return false;
     if (ask && s->discover) {
         s->seen_names.push_back(name);
@@ -1865,7 +1865,7 @@ static void speed_run(llama_model * model, llama_context * ctx, llama_batch & ba
     emit("{\"event\": \"done\", \"reason\": \"speed\"}");
 }
 
-static std::string cmd_live(const args_t & a) {
+static void kv_request(llama_model *, llama_context *, llama_batch &, const jval &, const args_t &, const std::string &, int, bool); static std::string cmd_live(const args_t & a) {
     load_backends(a);
     plan_t plan;
     make_plan(a, plan);
@@ -2268,7 +2268,7 @@ static std::string cmd_live(const args_t & a) {
             jreader jr(line);
             const jval req = jr.value();
             if (req.k != jval::OBJ) throw probe_error("a request is one JSON object per line");
-            if (const jval * q = req.get("quit"); q && q->b) break;
+            if (const jval * q = req.get("quit"); q && q->b) break; if (const jval * jk = req.get("kv")) { if (jk->k != jval::OBJ) throw probe_error("\"kv\" is one JSON object"); kv_request(model, ctx, batch, *jk, a, arch, n_ctx, a.plain); continue; }   // floor 6, look inside
             if (const jval * jd = req.get("dice")) {
                 if (jd->k != jval::OBJ) throw probe_error("\"dice\" is one JSON object");
                 dice(*jd);
@@ -3451,4 +3451,603 @@ int main(int argc, char ** argv) {
         try { write_out(out_path, o); } catch (...) { fwrite(o.data(), 1, o.size(), stdout); }
         return 1;
     }
+}
+
+// ---- floor 6, look inside: the memory llama.cpp holds for the conversation, read from its own saved bytes ----
+// llama_state_seq_get_data hands out the same bytes llama-server writes when it saves a slot. Their layout is
+// llama.cpp b13019's (src/llama-kv-cache.cpp state_write, src/llama-memory-recurrent.cpp state_write, and the hybrid
+// memories, which write the attention part, then the recurrent part, then the indexer's part). This reader follows
+// that layout and accounts for every byte; if anything does not add up it refuses rather than guess.
+// the notepad check: while it runs, trace_cb hands every node to kv_capture_cb, which keeps each attention layer's
+// last Kcur-<il> and Vcur-<il> (the ones llama.cpp stores; a later node of the same name replaces an earlier one)
+struct kv_capture_t {
+    bool on = false;
+    std::map<int, std::vector<float>> k, v;
+};
+static kv_capture_t g_kvcap;
+static bool kv_capture_on() { return g_kvcap.on; }
+static bool kv_capture_cb(struct ggml_tensor * t, bool ask) {
+    const int ik = name_layer(t->name, "Kcur-"), iv = name_layer(t->name, "Vcur-");
+    if (ask) return ik >= 0 || iv >= 0;
+    if (ik < 0 && iv < 0) return true;
+    if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16) return true;
+    std::vector<uint8_t> raw(ggml_nbytes(t));
+    ggml_backend_tensor_get(t, raw.data(), 0, raw.size());
+    std::vector<float> v;
+    v.reserve((size_t) ggml_nelements(t));
+    for (int64_t i3 = 0; i3 < t->ne[3]; ++i3)
+        for (int64_t i2 = 0; i2 < t->ne[2]; ++i2)
+            for (int64_t i1 = 0; i1 < t->ne[1]; ++i1)
+                for (int64_t i0 = 0; i0 < t->ne[0]; ++i0)
+                    v.push_back(read_f(raw.data() + i0 * t->nb[0] + i1 * t->nb[1] + i2 * t->nb[2] + i3 * t->nb[3], t->type));
+    (ik >= 0 ? g_kvcap.k[ik] : g_kvcap.v[iv]) = std::move(v);
+    return true;
+}
+
+struct kv_part {
+    std::string group;            // "notes" (attention keys and values), "index" (the indexer's keys), "summary" (running memory)
+    std::string what;             // "key", "value", "conv", "ple_conv", "state"
+    int section = 0, slot = 0;    // which part of the saved bytes, and the k-th layer in it
+    int il = -1;                  // the model layer, when the file makes it certain
+    ggml_type type = GGML_TYPE_COUNT;
+    uint64_t rows = 0, cols = 0;  // rows: cells (one per word kept for notes; one for a running memory); cols: numbers per row
+    uint64_t row_bytes = 0;
+    bool transposed = false;      // stored column by column (llama.cpp's v_trans)
+    std::vector<std::pair<size_t, size_t>> src;   // (offset, bytes) in the saved bytes, in reading order
+    uint64_t out_off = 0;         // where its rows start in the file written for the helper (row after row)
+    float mn = 0, mx = 0;
+    double mean_abs = 0;
+    uint64_t n_bad = 0;           // numbers that are not finite
+};
+struct kv_section {
+    std::string kind;             // "kv", "kv_k_only", "recurrent"
+    uint32_t cells = 0, n_layer = 0, n_rot_k = 0, n_rot_v = 0;
+    bool v_trans = false;
+    std::vector<int32_t> pos;
+    size_t begin = 0, end = 0;
+};
+struct kv_layers_t {             // the model's layers by what they keep, from the file's own tables
+    std::vector<int> attn, index, recur, ple;
+    bool has_ext = false;         // cells carry 2D positions / token ids (M-RoPE or PLE), see llama_kv_cache::has_cell_ext
+};
+
+struct kv_reader {
+    const uint8_t * b; size_t n; size_t p = 0;
+    template <class T> T get(const char * what) {
+        if (p + sizeof(T) > n) throw probe_error(fmt("the saved memory ends early, at byte %zu of %zu, reading %s", p, n, what));
+        T v; memcpy(&v, b + p, sizeof(T)); p += sizeof(T); return v;
+    }
+    size_t take(size_t k, const char * what) {
+        if (k > n - p) throw probe_error(fmt("the saved memory ends early, at byte %zu of %zu, reading %s", p, n, what));
+        const size_t at = p; p += k; return at;
+    }
+};
+
+static bool kv_value_type(ggml_type t) { return t == GGML_TYPE_F16 || t == GGML_TYPE_F32 || t == GGML_TYPE_BF16; }
+
+static void kv_type_check(int32_t ti, uint64_t row_bytes, const char * what, ggml_type & t, uint64_t & cols) {
+    if (ti < 0 || ti >= GGML_TYPE_COUNT) throw probe_error(fmt("%s: type number %d is not a ggml type", what, ti));
+    t = (ggml_type) ti;
+    if (!kv_value_type(t))
+        throw probe_error(fmt("%s is stored as %s; this view reads F16, BF16 and F32 only", what, ggml_type_name(t)));
+    const size_t ts = ggml_type_size(t);
+    if (row_bytes == 0 || row_bytes % ts) throw probe_error(fmt("%s: a row of %llu bytes is not whole %s numbers", what,
+                                                                (unsigned long long) row_bytes, ggml_type_name(t)));
+    cols = row_bytes / ts;
+}
+
+// one llama_kv_cache::state_write (sequence 0): cells, then each layer's keys, then values unless k_only
+static void kv_read_cache(kv_reader & r, bool k_only, bool has_ext, int sec_no, kv_section & S, std::vector<kv_part> & parts) {
+    S.begin = r.p;
+    const uint32_t n_stream = r.get<uint32_t>("the number of streams");
+    if (n_stream == 0 || n_stream > 64) throw probe_error(fmt("section %d: %u streams is not a plausible count", sec_no, n_stream));
+    bool seen = false;
+    for (uint32_t s = 0; s < n_stream; ++s) {
+        const uint32_t cc = r.get<uint32_t>("a cell count");
+        if (cc == 0) continue;
+        if (seen) throw probe_error(fmt("section %d: one conversation spread over two streams; not read", sec_no));
+        seen = true;
+        S.cells = cc;
+        for (uint32_t i = 0; i < cc; ++i) {
+            const int32_t pos = r.get<int32_t>("a cell's position");
+            const uint32_t nsq = r.get<uint32_t>("a cell's sequence count");
+            if (has_ext) r.take(3 * sizeof(int32_t), "a cell's extra position");   // llama_kv_cell_ext {x, y, tok}
+            if (nsq != 1) throw probe_error(fmt("section %d: a cell belongs to %u sequences, expected 1", sec_no, nsq));
+            const int32_t sid = r.get<int32_t>("a cell's sequence");
+            if (sid != 0) throw probe_error(fmt("section %d: a cell of sequence %d, expected 0", sec_no, sid));
+            if (!S.pos.empty() && pos <= S.pos.back())
+                throw probe_error(fmt("section %d: positions do not grow (%d after %d)", sec_no, pos, S.pos.back()));
+            S.pos.push_back(pos);
+        }
+        S.v_trans = r.get<uint32_t>("v_trans") != 0;
+        S.n_layer = r.get<uint32_t>("the layer count");
+        S.n_rot_k = r.get<uint32_t>("n_rot_k");
+        S.n_rot_v = r.get<uint32_t>("n_rot_v");
+        if (S.n_layer == 0 || S.n_layer > 4096) throw probe_error(fmt("section %d: %u layers is not plausible", sec_no, S.n_layer));
+        for (uint32_t l = 0; l < S.n_layer; ++l) {
+            kv_part P; P.group = k_only ? "index" : "notes"; P.what = "key"; P.section = sec_no; P.slot = (int) l; P.rows = cc;
+            const int32_t ti = r.get<int32_t>("a key type");
+            P.row_bytes = r.get<uint64_t>("a key row size");
+            kv_type_check(ti, P.row_bytes, "a key", P.type, P.cols);
+            P.src.push_back({ r.take(P.row_bytes * cc, "keys"), P.row_bytes * cc });
+            parts.push_back(P);
+        }
+        if (!k_only) {
+            for (uint32_t l = 0; l < S.n_layer; ++l) {
+                kv_part P; P.group = "notes"; P.what = "value"; P.section = sec_no; P.slot = (int) l; P.rows = cc;
+                const int32_t ti = r.get<int32_t>("a value type");
+                if (!S.v_trans) {
+                    P.row_bytes = r.get<uint64_t>("a value row size");
+                    kv_type_check(ti, P.row_bytes, "a value", P.type, P.cols);
+                    P.src.push_back({ r.take(P.row_bytes * cc, "values"), P.row_bytes * cc });
+                } else {
+                    const uint32_t el = r.get<uint32_t>("a value element size");
+                    const uint32_t nv = r.get<uint32_t>("a value width");
+                    kv_type_check(ti, (uint64_t) el * nv, "a value", P.type, P.cols);
+                    if (el != ggml_type_size(P.type) || P.cols != nv) throw probe_error("a value's element size does not match its type");
+                    P.row_bytes = (uint64_t) el * nv;
+                    P.transposed = true;
+                    for (uint32_t j = 0; j < nv; ++j) P.src.push_back({ r.take((size_t) el * cc, "values"), (size_t) el * cc });
+                }
+                parts.push_back(P);
+            }
+        }
+    }
+    if (!seen) S.cells = 0;
+    S.end = r.p;
+}
+
+// llama_memory_recurrent::state_write (sequence 0): one cell, then each recurrent layer's conv rows (and PLE rows),
+// then each layer's state. n_layer counts all the model's layers; the recurrent ones come from the file's tables.
+static void kv_read_recurrent(kv_reader & r, const kv_layers_t & K, bool rs_replay, int sec_no, kv_section & S,
+                              std::vector<kv_part> & parts) {
+    S.begin = r.p;
+    S.kind = "recurrent";
+    const uint32_t cc = r.get<uint32_t>("the running memory's cell count");
+    if (cc > 1) throw probe_error(fmt("section %d: %u running-memory cells for one conversation, expected 1", sec_no, cc));
+    S.cells = cc;
+    for (uint32_t i = 0; i < cc; ++i) {
+        S.pos.push_back(r.get<int32_t>("the running memory's position"));
+        const uint32_t nsq = r.get<uint32_t>("the running memory's sequence count");
+        for (uint32_t k = 0; k < nsq; ++k) r.get<int32_t>("a sequence id");
+        if (rs_replay) r.get<uint32_t>("rs_pend");
+    }
+    const uint32_t s_trans = r.get<uint32_t>("s_trans");
+    S.n_layer = r.get<uint32_t>("the layer count");
+    if (s_trans) throw probe_error("the running memory is stored transposed; this build of the view does not read that");
+    for (size_t l = 0; l < K.recur.size(); ++l) {
+        const int il = K.recur[l];
+        kv_part P; P.group = "summary"; P.what = "conv"; P.section = sec_no; P.slot = (int) l; P.il = il; P.rows = cc;
+        const int32_t ti = r.get<int32_t>("a conv-state type");
+        P.row_bytes = r.get<uint64_t>("a conv-state row size");
+        kv_type_check(ti, P.row_bytes, "a conv state", P.type, P.cols);
+        P.src.push_back({ r.take(P.row_bytes * cc, "conv states"), P.row_bytes * cc });
+        parts.push_back(P);
+        if (std::find(K.ple.begin(), K.ple.end(), il) != K.ple.end()) {
+            kv_part Q = P; Q.what = "ple_conv"; Q.src.clear();
+            Q.row_bytes = r.get<uint64_t>("a PLE row size");
+            if (Q.row_bytes % ggml_type_size(Q.type)) throw probe_error("a PLE row is not whole numbers");
+            Q.cols = Q.row_bytes / ggml_type_size(Q.type);
+            Q.src.push_back({ r.take(Q.row_bytes * cc, "PLE rows"), Q.row_bytes * cc });
+            parts.push_back(Q);
+        }
+    }
+    for (size_t l = 0; l < K.recur.size(); ++l) {
+        kv_part P; P.group = "summary"; P.what = "state"; P.section = sec_no; P.slot = (int) l; P.il = K.recur[l]; P.rows = cc;
+        const int32_t ti = r.get<int32_t>("a state type");
+        P.row_bytes = r.get<uint64_t>("a state row size");
+        kv_type_check(ti, P.row_bytes, "a running state", P.type, P.cols);
+        P.src.push_back({ r.take(P.row_bytes * cc, "states"), P.row_bytes * cc });
+        parts.push_back(P);
+    }
+    S.end = r.p;
+}
+
+// which layers keep what, from the file's own tables (the same names llama.cpp loads)
+static kv_layers_t kv_layers(const std::string & path, const std::string & arch, int n_layer, llama_model * model) {
+    kv_layers_t K;
+    gguf_init_params gp = { /*no_alloc*/ true, /*ctx*/ nullptr };
+    gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+    if (!g) throw probe_error("could not read the model file's tables");
+    std::vector<std::set<std::string>> per(n_layer);
+    for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) {
+        const std::string nm = gguf_get_tensor_name(g, i);
+        if (nm.rfind("blk.", 0) != 0) continue;
+        const size_t dot = nm.find('.', 4);
+        if (dot == std::string::npos) continue;
+        const int il = atoi(nm.substr(4, dot - 4).c_str());
+        if (il >= 0 && il < n_layer) per[il].insert(nm.substr(dot + 1));
+    }
+    auto has = [&](int il, const char * pre) {
+        for (auto & s : per[il]) if (s.rfind(pre, 0) == 0) return true;
+        return false;
+    };
+    auto u32_key = [&](const std::string & k) -> int64_t {
+        const int64_t id = gguf_find_key(g, k.c_str());
+        if (id < 0) return 0;
+        const gguf_type t = gguf_get_kv_type(g, id);
+        if (t == GGUF_TYPE_UINT32) return gguf_get_val_u32(g, id);
+        if (t == GGUF_TYPE_INT32) return gguf_get_val_i32(g, id);
+        return 0;
+    };
+    for (int il = 0; il < n_layer; ++il) {
+        const bool rec = has(il, "ssm_") || has(il, "time_mix_") || has(il, "shortconv");
+        const bool att = !rec && (has(il, "attn_k.") || has(il, "attn_qkv.") || has(il, "attn_k_b.") || has(il, "attn_kv_a_mqa."));
+        if (rec) K.recur.push_back(il);
+        if (att) K.attn.push_back(il);
+        if (has(il, "indexer.k_proj")) K.index.push_back(il);
+    }
+    const bool ple = u32_key(arch + ".ple.heads_per_ngram") > 0;
+    if (ple && u32_key(arch + ".ple.conv_kernel") > 0) {
+        const int64_t id = gguf_find_key(g, (arch + ".ple.layers").c_str());
+        if (id >= 0 && gguf_get_kv_type(g, id) == GGUF_TYPE_ARRAY) {
+            const gguf_type at = gguf_get_arr_type(g, id);
+            const size_t n = gguf_get_arr_n(g, id);
+            const void * d = gguf_get_arr_data(g, id);
+            for (size_t k = 0; k < n; ++k) {
+                const int il = at == GGUF_TYPE_UINT32 ? (int) ((const uint32_t *) d)[k] : at == GGUF_TYPE_INT32 ? ((const int32_t *) d)[k] : -1;
+                if (std::find(K.recur.begin(), K.recur.end(), il) != K.recur.end()) K.ple.push_back(il);
+            }
+        }
+    }
+    gguf_free(g);
+    const llama_rope_type rt = llama_model_rope_type(model);
+    K.has_ext = rt == LLAMA_ROPE_TYPE_MROPE || rt == LLAMA_ROPE_TYPE_IMROPE || ple;
+    return K;
+}
+
+// read all of sequence 0's saved memory; the layout follows the kind of memory the model has
+static void kv_parse(const std::vector<uint8_t> & B, const kv_layers_t & K, bool hybrid, bool recurrent, bool iswa,
+                     bool rs_replay, std::vector<kv_section> & secs, std::vector<kv_part> & parts, std::string & layout) {
+    kv_reader r{ B.data(), B.size() };
+    secs.clear(); parts.clear();
+    // llama_context::state_seq_get_data's own header: its magic number, then the sequence id
+    const uint32_t magic = r.get<uint32_t>("the header's magic number");
+    if (magic != 0xaf143cd8u) throw probe_error(fmt("the saved bytes start with 0x%08x, not llama.cpp's 0xaf143cd8", magic));
+    const int32_t seq = r.get<int32_t>("the header's sequence id");
+    if (seq != 0) throw probe_error(fmt("the saved bytes are for sequence %d, not 0", seq));
+    auto cache = [&](bool k_only, const char * kind) {
+        kv_section S; S.kind = kind;
+        kv_read_cache(r, k_only, K.has_ext, (int) secs.size(), S, parts);
+        secs.push_back(S);
+    };
+    if (recurrent) {
+        kv_section S; kv_read_recurrent(r, K, rs_replay, 0, S, parts); secs.push_back(S); layout = "recurrent";
+    } else if (hybrid) {
+        cache(false, "kv");
+        kv_section S; kv_read_recurrent(r, K, rs_replay, (int) secs.size(), S, parts); secs.push_back(S);
+        layout = "hybrid: attention notes, then running memory";
+        if (r.p < r.n) { cache(true, "kv_k_only"); layout += ", then the indexer's keys"; }
+    } else if (iswa) {
+        cache(false, "kv"); cache(false, "kv");
+        layout = "two notepads: layers that keep every word, then window layers";
+    } else {
+        cache(false, "kv");
+        layout = "one notepad";
+    }
+    if (r.p != r.n) throw probe_error(fmt("%zu of the %zu saved bytes are left over after reading the layout (%s)",
+                                          r.n - r.p, r.n, layout.c_str()));
+    // layers: the notes follow the file's attention layers in order and the index cards its indexer layers, when the
+    // counts agree. With two notepads (window models) the file alone doesn't say which layer is which: left to the page.
+    for (size_t si = 0; si < secs.size(); ++si) {
+        const auto & S = secs[si];
+        if (S.kind == "recurrent" || (S.kind == "kv" && iswa)) continue;
+        const std::vector<int> & L = S.kind == "kv_k_only" ? K.index : K.attn;
+        if (S.n_layer != L.size()) continue;
+        for (auto & P : parts) if (P.section == (int) si && P.slot < (int) L.size()) P.il = L[P.slot];
+    }
+}
+
+// copy each part, row after row, into one buffer (a transposed value is put back row by row; no number is changed),
+// and work out its smallest, largest and mean size
+static std::vector<uint8_t> kv_rows(const std::vector<uint8_t> & B, std::vector<kv_part> & parts) {
+    std::vector<uint8_t> out;
+    for (auto & P : parts) {
+        P.out_off = out.size();
+        const size_t ts = ggml_type_size(P.type);
+        const size_t start = out.size();
+        out.resize(start + P.rows * P.row_bytes);
+        uint8_t * o = out.data() + start;
+        if (!P.transposed) {
+            size_t at = 0;
+            for (auto & s : P.src) { memcpy(o + at, B.data() + s.first, s.second); at += s.second; }
+        } else {
+            for (uint64_t j = 0; j < P.cols; ++j)
+                for (uint64_t i = 0; i < P.rows; ++i)
+                    memcpy(o + (i * P.cols + j) * ts, B.data() + P.src[j].first + i * ts, ts);
+        }
+        const uint64_t n = P.rows * P.cols;
+        double sa = 0; bool first = true;
+        for (uint64_t k = 0; k < n; ++k) {
+            const float v = read_f(o + k * ts, P.type);
+            if (!std::isfinite(v)) { P.n_bad++; continue; }
+            if (first) { P.mn = P.mx = v; first = false; }
+            P.mn = std::min(P.mn, v); P.mx = std::max(P.mx, v);
+            sa += std::fabs(v);
+        }
+        P.mean_abs = n > P.n_bad ? sa / (double) (n - P.n_bad) : 0;
+    }
+    return out;
+}
+
+static std::string kv_parts_json(const std::vector<kv_part> & parts) {
+    std::string o = "[";
+    for (size_t i = 0; i < parts.size(); ++i) {
+        const auto & P = parts[i];
+        o += std::string(i ? ", " : "") + "{\"group\": \"" + P.group + "\", \"what\": \"" + P.what + "\", \"section\": " +
+             std::to_string(P.section) + ", \"slot\": " + std::to_string(P.slot) + ", \"il\": " +
+             (P.il >= 0 ? std::to_string(P.il) : std::string("null")) + ", \"type\": \"" + ggml_type_name(P.type) +
+             "\", \"rows\": " + std::to_string(P.rows) + ", \"cols\": " + std::to_string(P.cols) + ", \"row_bytes\": " +
+             std::to_string(P.row_bytes) + ", \"transposed\": " + (P.transposed ? "true" : "false") + ", \"offset\": " +
+             std::to_string(P.out_off) + ", \"min\": " + jnum(P.mn, 9) + ", \"max\": " + jnum(P.mx, 9) +
+             ", \"mean_abs\": " + jnum(P.mean_abs, 9) + ", \"not_finite\": " + std::to_string(P.n_bad) + "}";
+    }
+    return o + "]";
+}
+
+static std::string kv_secs_json(const std::vector<kv_section> & secs) {
+    std::string o = "[";
+    for (size_t i = 0; i < secs.size(); ++i) {
+        const auto & S = secs[i];
+        std::string ps = "[";
+        for (size_t k = 0; k < S.pos.size(); ++k) ps += (k ? "," : "") + std::to_string(S.pos[k]);
+        o += std::string(i ? ", " : "") + "{\"kind\": \"" + S.kind + "\", \"cells\": " + std::to_string(S.cells) +
+             ", \"n_layer\": " + std::to_string(S.n_layer) + ", \"v_trans\": " + (S.v_trans ? "true" : "false") +
+             ", \"bytes\": " + std::to_string(S.end - S.begin) + ", \"pos\": " + ps + "]}";
+    }
+    return o + "]";
+}
+
+// The kv request: {"kv": {"file": "<path to write the rows to>", "check": true}}. Answers {"event": "kv", ...} with the
+// layout, then {"event": "done", "reason": "kv"}. With check, it also proves the bytes are the live memory (see below)
+// and leaves the memory exactly as it found it.
+static void kv_request(llama_model * model, llama_context * ctx, llama_batch & batch, const jval & d,
+                       const args_t & a, const std::string & arch, int n_ctx, bool plain) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const jval * jf = d.get("file");
+    if (!jf || jf->s.empty()) throw probe_error("kv needs \"file\": where to write the rows");
+    const jval * jc = d.get("check");
+    const bool check = jc && jc->b;
+    llama_memory_t mem = llama_get_memory(ctx);
+    const llama_pos pmin = llama_memory_seq_pos_min(mem, 0), pmax = llama_memory_seq_pos_max(mem, 0);
+    if (pmax < 0) throw probe_error("the memory is empty: ask Live something first");
+
+    const size_t n = llama_state_seq_get_size(ctx, 0);
+    std::vector<uint8_t> B0(n);
+    const size_t got = llama_state_seq_get_data(ctx, B0.data(), n, 0);
+    if (got != n) throw probe_error(fmt("llama.cpp handed out %zu of the %zu bytes it announced", got, n));
+
+    const bool recurrent = llama_model_is_recurrent(model), hybrid = llama_model_is_hybrid(model);
+    const bool iswa = !recurrent && !hybrid && llama_model_n_swa(model) > 0;
+    const bool rs_replay = llama_n_rs_seq(ctx) > 0;   // the probe never asks for rollback snapshots
+    const kv_layers_t K = kv_layers(a.model, arch, llama_model_n_layer(model), model);
+    std::vector<kv_section> secs;
+    std::vector<kv_part> parts;
+    std::string layout;
+    kv_parse(B0, K, hybrid, recurrent, iswa, rs_replay, secs, parts, layout);
+    for (auto & S : secs)
+        if (!S.pos.empty() && S.pos.back() != pmax)
+            throw probe_error(fmt("a section's last position is %d, llama.cpp says the memory ends at %d", S.pos.back(), pmax));
+    const auto rows = kv_rows(B0, parts);
+    write_out(jf->s, std::string((const char *) rows.data(), rows.size()));
+    const double read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+    // The check, three ways, then the memory is put back byte for byte:
+    //  1. same notes a second way: one more word is read while the callback catches each attention layer's last Kcur
+    //     and Vcur (after RoPE); rounded to the stored type, they must equal the new stored row exactly, and every
+    //     older row must be unchanged;
+    //  2. the bytes are the memory: wipe it, load the bytes back, read that word again: the scores must be identical;
+    //  3. planted: zero one layer's keys (and one running state) before loading back: the scores must change.
+    std::string cj = "null";
+    if (check) {
+        if (pmax + 1 >= n_ctx) throw probe_error("the context is full; the check needs room for one more word");
+        const llama_token t = llama_vocab_bos(llama_model_get_vocab(model)) != LLAMA_TOKEN_NULL
+                            ? llama_vocab_bos(llama_model_get_vocab(model)) : (llama_token) 0;
+        const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
+        auto decode1 = [&](bool capture) -> std::vector<float> {
+            g_kvcap.k.clear(); g_kvcap.v.clear();
+            g_kvcap.on = capture && !plain;
+            batch.n_tokens = 1;
+            batch.token[0] = t; batch.pos[0] = pmax + 1; batch.n_seq_id[0] = 1; batch.seq_id[0][0] = 0; batch.logits[0] = 1;
+            const int rc = llama_decode(ctx, batch);
+            llama_synchronize(ctx);
+            g_kvcap.on = false;
+            if (rc != 0) throw probe_error(fmt("llama_decode failed during the check (%d)", rc));
+            const float * lg = llama_get_logits_ith(ctx, -1);
+            return std::vector<float>(lg, lg + n_vocab);
+        };
+        auto load = [&](const std::vector<uint8_t> & B) {
+            llama_memory_clear(mem, true);
+            if (llama_state_seq_set_data(ctx, B.data(), B.size(), 0) != B.size())
+                throw probe_error("llama.cpp did not take the saved bytes back");
+        };
+        auto same = [](const std::vector<float> & x, const std::vector<float> & y) {
+            return x.size() == y.size() && memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0;
+        };
+        auto maxdiff = [](const std::vector<float> & x, const std::vector<float> & y) {
+            double m = 0; for (size_t i = 0; i < x.size() && i < y.size(); ++i) m = std::max(m, (double) std::fabs(x[i] - y[i])); return m;
+        };
+        // 1.
+        const auto La = decode1(true);
+        const auto kk = g_kvcap.k, vv = g_kvcap.v;
+        const size_t n1 = llama_state_seq_get_size(ctx, 0);
+        std::vector<uint8_t> B1(n1);
+        if (llama_state_seq_get_data(ctx, B1.data(), n1, 0) != n1) throw probe_error("could not read the memory after the extra word");
+        std::vector<kv_section> secs1;
+        std::vector<kv_part> parts1;
+        std::string lay1;
+        kv_parse(B1, K, hybrid, recurrent, iswa, rs_replay, secs1, parts1, lay1);
+        const auto rows1 = kv_rows(B1, parts1);
+        int layers_checked = 0, layers_equal = 0, old_rows_same = 1, matched_by_value = 0, unmatched = 0;
+        uint64_t numbers_checked = 0;
+        std::string first_diff;
+        // the row of the new word in a part, or -1
+        auto new_row = [&](const kv_part & P) -> long {
+            const auto & S = secs1[P.section];
+            const auto it = std::find(S.pos.begin(), S.pos.end(), pmax + 1);
+            return it == S.pos.end() ? -1 : (long) (it - S.pos.begin());
+        };
+        // does the stored row hold exactly the caught numbers, rounded the way the cache stores them?
+        auto row_equals = [&](const kv_part & P, size_t row, const std::vector<float> & c) -> bool {
+            if (c.size() != P.cols) return false;
+            const size_t ts = ggml_type_size(P.type);
+            const uint8_t * stored = rows1.data() + P.out_off + row * P.row_bytes;
+            for (uint64_t j = 0; j < P.cols; ++j) {
+                uint8_t want[4];
+                const float v = c[j];
+                if (P.type == GGML_TYPE_F16) { ggml_fp16_t h = ggml_fp32_to_fp16(v); memcpy(want, &h, 2); }
+                else if (P.type == GGML_TYPE_BF16) { ggml_bf16_t h = ggml_fp32_to_bf16(v); memcpy(want, &h, 2); }
+                else memcpy(want, &v, 4);
+                if (memcmp(want, stored + j * ts, ts)) return false;
+            }
+            return true;
+        };
+        // two notepads (a full one and a window one): the saved bytes don't say which layer each slot is.
+        // Match each key slot to the one caught layer it equals exactly; accept only a clean one-to-one fit.
+        {
+            std::map<int, int> used;   // caught layer -> how many slots matched it
+            std::vector<std::pair<size_t, int>> fit;   // part index -> layer
+            for (size_t i = 0; i < parts1.size(); ++i) {
+                const auto & P1 = parts1[i];
+                if (P1.group != "notes" || P1.what != "key" || P1.il >= 0) continue;
+                const long row = new_row(P1);
+                if (row < 0) continue;
+                int hit = -1, hits = 0;
+                for (const auto & c : kk) if (row_equals(P1, (size_t) row, c.second)) { hit = c.first; hits++; }
+                if (hits == 1) { fit.push_back({ i, hit }); used[hit]++; } else unmatched++;
+            }
+            for (const auto & f : fit) {
+                if (used[f.second] != 1) { unmatched++; continue; }   // two slots claim one layer: not a clean fit
+                const auto & P1 = parts1[f.first];
+                for (size_t j = 0; j < parts1.size(); ++j)
+                    if (parts1[j].group == "notes" && parts1[j].section == P1.section && parts1[j].slot == P1.slot) {
+                        parts1[j].il = f.second;
+                        if (j < parts.size() && parts[j].section == P1.section && parts[j].slot == P1.slot) parts[j].il = f.second;
+                    }
+                matched_by_value++;
+            }
+        }
+        for (size_t i = 0; i < parts1.size() && i < parts.size(); ++i) {
+            const auto & P1 = parts1[i];
+            const auto & P0 = parts[i];
+            if (P1.group != "notes") continue;
+            const auto & S1 = secs1[P1.section];
+            // the row of the new word, and the rows the old memory had (cells keep their order)
+            const auto it = std::find(S1.pos.begin(), S1.pos.end(), pmax + 1);
+            if (it == S1.pos.end()) continue;
+            const size_t row = (size_t) (it - S1.pos.begin());
+            const size_t ts = ggml_type_size(P1.type);
+            // old rows: every position the old memory had and the new one still has must hold the same bytes
+            const auto & S0 = secs[P0.section];
+            for (size_t r0 = 0; r0 < S0.pos.size(); ++r0) {
+                const auto f = std::find(S1.pos.begin(), S1.pos.end(), S0.pos[r0]);
+                if (f == S1.pos.end()) continue;   // a window layer let it go
+                const size_t r1 = (size_t) (f - S1.pos.begin());
+                if (memcmp(rows.data() + P0.out_off + r0 * P0.row_bytes, rows1.data() + P1.out_off + r1 * P1.row_bytes, P1.row_bytes))
+                    old_rows_same = 0;
+            }
+            if (P1.il < 0) continue;
+            const auto & cap = (P1.what == "key" ? kk : vv);
+            const auto c = cap.find(P1.il);
+            if (c == cap.end()) continue;
+            layers_checked++;
+            if (c->second.size() != P1.cols) {
+                if (first_diff.empty()) first_diff = fmt("layer %d %s: caught %zu numbers, stored %llu", P1.il, P1.what.c_str(),
+                                                         c->second.size(), (unsigned long long) P1.cols);
+                continue;
+            }
+            bool eq = true;
+            const uint8_t * stored = rows1.data() + P1.out_off + row * P1.row_bytes;
+            for (uint64_t j = 0; j < P1.cols; ++j) {
+                uint8_t want[4];
+                const float v = c->second[j];
+                if (P1.type == GGML_TYPE_F16) { ggml_fp16_t h = ggml_fp32_to_fp16(v); memcpy(want, &h, 2); }
+                else if (P1.type == GGML_TYPE_BF16) { ggml_bf16_t h = ggml_fp32_to_bf16(v); memcpy(want, &h, 2); }
+                else memcpy(want, &v, 4);
+                numbers_checked++;
+                if (memcmp(want, stored + j * ts, ts)) {
+                    if (eq && first_diff.empty()) first_diff = fmt("layer %d %s, number %llu: caught %.9g, stored %.9g", P1.il,
+                        P1.what.c_str(), (unsigned long long) j, v, read_f(stored + j * ts, P1.type));
+                    eq = false;
+                }
+            }
+            if (eq) layers_equal++;
+        }
+        // 2.
+        load(B0);
+        const auto Lb = decode1(false);
+        // 3.
+        auto zeroed = [&](const char * group, const char * what) -> int {
+            for (auto & P : parts) if (P.group == group && P.what == what) {
+                std::vector<uint8_t> Z = B0;
+                for (auto & s : P.src) memset(Z.data() + s.first, 0, s.second);
+                load(Z);
+                return P.il;
+            }
+            return -2;
+        };
+        std::string planted = "[";
+        for (auto gw : { std::make_pair("notes", "key"), std::make_pair("summary", "state") }) {
+            const int il = zeroed(gw.first, gw.second);
+            if (il == -2) continue;
+            const auto Lc = decode1(false);
+            planted += std::string(planted.size() > 1 ? ", " : "") + "{\"zeroed\": \"" + gw.first + " " + gw.second +
+                       "\", \"il\": " + std::to_string(il) + ", \"scores_changed\": " + (same(La, Lc) ? "false" : "true") +
+                       ", \"max_diff\": " + jnum(maxdiff(La, Lc), 9) + "}";
+        }
+        planted += "]";
+        // planted layout mistakes: the reader must refuse each one
+        std::string layout_plants = "[";
+        auto try_plant = [&](const char * name, const std::vector<uint8_t> & B, const kv_layers_t & KK, bool hy, bool re, bool sw) {
+            std::vector<kv_section> s2;
+            std::vector<kv_part> p2;
+            std::string l2, why;
+            bool refused = false;
+            try { kv_parse(B, KK, hy, re, sw, rs_replay, s2, p2, l2); } catch (const std::exception & e) { refused = true; why = e.what(); }
+            layout_plants += std::string(layout_plants.size() > 1 ? ", " : "") + "{\"plant\": \"" + name + "\", \"refused\": " +
+                             (refused ? "true" : "false") + ", \"why\": " + json_str(why) + "}";
+        };
+        {
+            std::vector<uint8_t> cut(B0.begin(), B0.end() - std::min<size_t>(4, B0.size()));
+            try_plant("the last 4 bytes cut off", cut, K, hybrid, recurrent, iswa);
+            std::vector<uint8_t> extra = B0;
+            extra.insert(extra.end(), 4, 0);
+            try_plant("4 extra bytes at the end", extra, K, hybrid, recurrent, iswa);
+            std::vector<uint8_t> magic = B0;
+            magic[0] ^= 1;
+            try_plant("one bit of the header changed", magic, K, hybrid, recurrent, iswa);
+            kv_layers_t K2 = K;
+            K2.has_ext = !K.has_ext;
+            try_plant(K.has_ext ? "cells read without their extra positions" : "cells read with extra positions", B0, K2, hybrid, recurrent, iswa);
+            if (hybrid) try_plant("a hybrid read as one notepad", B0, K, false, false, false);
+            else if (!recurrent) try_plant(iswa ? "two notepads read as one" : "one notepad read as two", B0, K, false, false, !iswa);
+        }
+        layout_plants += "]";
+        // put the memory back as it was, and prove it
+        load(B0);
+        std::vector<uint8_t> B2(llama_state_seq_get_size(ctx, 0));
+        const bool restored = B2.size() == B0.size() && llama_state_seq_get_data(ctx, B2.data(), B2.size(), 0) == B2.size() &&
+                              memcmp(B2.data(), B0.data(), B0.size()) == 0;
+        cj = std::string("{\"token\": ") + std::to_string(t) + ", \"pos\": " + std::to_string(pmax + 1) +
+             ", \"callback\": " + (plain ? "false" : "true") +
+             ", \"second_way\": {\"layers_checked\": " + std::to_string(layers_checked) + ", \"layers_equal\": " +
+             std::to_string(layers_equal) + ", \"numbers_checked\": " + std::to_string(numbers_checked) +
+             ", \"old_rows_unchanged\": " + (old_rows_same ? "true" : "false") +
+             ", \"matched_by_value\": " + std::to_string(matched_by_value) + ", \"unmatched\": " + std::to_string(unmatched) +
+             ", \"first_difference\": " +
+             (first_diff.empty() ? "null" : json_str(first_diff)) + "}" +
+             ", \"reload\": {\"scores_identical\": " + (same(La, Lb) ? "true" : "false") + ", \"max_diff\": " +
+             jnum(maxdiff(La, Lb), 9) + "}, \"planted\": " + planted + ", \"planted_layout\": " + layout_plants + ", \"memory_restored\": " + (restored ? "true" : "false") + "}";
+        if (!restored) throw probe_error("the memory could not be put back exactly after the check");
+    }
+    const double all_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    emit("{\"event\": \"kv\", \"bytes\": " + std::to_string(n) + ", \"file\": " + json_str(jf->s) + ", \"file_bytes\": " +
+         std::to_string(rows.size()) + ", \"layout\": " + json_str(layout) + ", \"pos_min\": " + std::to_string(pmin) +
+         ", \"pos_max\": " + std::to_string(pmax) + ", \"cell_ext\": " + (K.has_ext ? "true" : "false") +
+         ", \"layers\": {\"attention\": " + std::to_string(K.attn.size()) + ", \"indexer\": " + std::to_string(K.index.size()) +
+         ", \"running\": " + std::to_string(K.recur.size()) + ", \"total\": " + std::to_string(llama_model_n_layer(model)) +
+         "}, \"sections\": " + kv_secs_json(secs) + ", \"parts\": " + kv_parts_json(parts) + ", \"check\": " + cj +
+         ", \"read_ms\": " + jnum(read_ms, 6) + ", \"all_ms\": " + jnum(all_ms, 6) +
+         ", \"source\": \"llama_state_seq_get_data (sequence 0), read with llama.cpp " ICECORE_LLAMA_BUILD "'s layout\"}");
+    emit("{\"event\": \"done\", \"reason\": \"kv\"}");
 }

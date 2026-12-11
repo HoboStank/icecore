@@ -7,6 +7,7 @@
 //     room(el, route) { ... },   // draw the floor's own room into el (a div on #/floor/7, below the floor's title,
 //                                // as wide as the page; it shrinks to fit one screen, down to 70%); optional
 //     stop() { ... },            // called when the page changes; optional
+//     info(panel) { ... },       // inside the floor: add to the right-hand panel after it is drawn (before its tabs); optional
 //     links: [["Dice tray", "#/dice"]],   // pages this floor opens, added to the floor's own list; optional
 //     state: "shown",            // "shown" | "partly" | "none": how far the floor is built today; optional
 //   });

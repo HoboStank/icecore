@@ -13,6 +13,17 @@ The building: a new home screen that draws local AI as twelve floors, and a room
 
 ### Added
 
+- **Floor 6: look inside the notepad.** The notepad room shows the KV cache as the running model really holds it:
+  one row per word with the word written beside it, every stored number a stripe of colour, and hovering shows the
+  exact number. While Live writes, a row appears for each new word; when the answer ends, icecore reads the notes and
+  the rows get their colours ("Watch it fill" plays it again). Layers that keep a note for every word are told apart
+  from layers that keep one running summary of fixed size (on Qwen4, 10 and 30 of its 40 layers). Read by the probe's
+  new `kv` request from llama.cpp's own saved memory, every byte accounted for, and checked each time: the stored notes
+  equal what llama.cpp computes for one more word, loading the bytes back gives the same next-word scores, zeroing a
+  layer changes them, and wrong ways of reading the bytes are refused. The memory is then put back exactly. How big it
+  is, the check and how it works sit behind three buttons under the picture, and the notepad can open in its own window.
+- **A Chat tab on floor 6.** Ask the model from the notepad's own page. A few ready-written answers from icecore
+  explain what you see, marked apart from the model's own words.
 - **Floor 9, helpers in the shop** (retrieval, tool calls, agents), its own room in the building. One question run
   four ways through Live: alone, with notes from a small filing cabinet pasted in, with a calculator the model can call,
   and as an agent that can look things up and calculate in turn. Each step shows how big the envelope got, how much of

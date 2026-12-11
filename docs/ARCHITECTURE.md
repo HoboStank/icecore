@@ -92,6 +92,12 @@ GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the pro
                                      the browser's EventSource resumes after Last-Event-ID by itself
 GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file
 GET  /api/live/answers               finished answers, newest first (data/live/index.jsonl)
+POST /api/live/kv      {check?}      409 unless ready; the probe's `kv` request: reads llama.cpp's saved memory for the
+                                     conversation, accounts for every byte, checks it (second way, reload, planted),
+                                     writes the stored rows to data/live/kv/notepad.bin; answers {kv, model, probe, read_at, words, after}
+GET  /api/live/kv/part?i=N[&from=R&rows=K]   one part's stored numbers exactly as stored (F16/BF16/F32 bytes)
+GET  /api/live/kv                    the last read again (data/live/kv/notepad.json), with the word at each row
+                                     from Live's saved answers; 404 if none. Also used by the notepad in its own window
 ```
 - Where the model goes: `live.plan` is the one way to decide it, for Live and for `POST /api/trace`. It asks `fit.fit_now`
   and passes the calculator's `-c`, `-ngl`, `--n-cpu-moe`, `-fa` and `-ot` on to the probe. A plan over several cards

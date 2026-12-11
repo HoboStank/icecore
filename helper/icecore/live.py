@@ -647,3 +647,136 @@ class Session:
     def _log_hint(self):
         t = self._tail(3)
         return (": " + " | ".join(t)) if t else ""
+
+    # ---- floor 6, look inside (at the end of the file: other floors cite this file's lines by number) ----
+    KV_TIMEOUT = 300                  # reading the notepad, with its check
+    KV_PART_MAX = 64 * 1024 * 1024    # bytes of one notepad part per request
+
+    def kv(self, body, timeout=None):
+        """Floor 6, look inside: the memory the running model holds for the conversation, read by the probe from
+        llama.cpp's own saved bytes (probe request `kv`, see probe/README.md). The rows go to one file,
+        <home>/data/live/kv/notepad.bin (replaced each time), and the layout to notepad.json next to it.
+        check: also prove the bytes are the live memory (a second way, a reload, planted zeros and planted layout
+        mistakes); the probe puts the memory back byte for byte afterwards."""
+        timeout = self.KV_TIMEOUT if timeout is None else timeout
+        folder = os.path.join(self.dir, "kv")
+        os.makedirs(folder, exist_ok=True)
+        rows = os.path.join(folder, "notepad.bin")
+        run = _Run("kv", {"kv": {"file": rows, "check": bool(body.get("check", True))}})
+        with self.cv:
+            if self.phase != "ready":
+                raise LiveError({"off": "Live is off", "loading": "the model is still loading",
+                                 "measuring": "Live is still measuring its speed",
+                                 "writing": "the model is still busy with the last request"}.get(self.phase,
+                                                                                                "Live is not running"))
+            probe_info = (self.ready or {}).get("probe") or {}
+            if "kv" not in (probe_info.get("features") or []):
+                raise LiveError("this icecore-probe (%s) can't read the notepad yet; it needs the icecore-probe from "
+                                "this version of icecore" % (probe_info.get("version") or "unknown version"))
+            self.phase = "writing"
+            self._send(run)
+            t0 = time.time()
+            while run.state not in TERMINAL:
+                if time.time() - t0 > timeout:
+                    raise LiveError("reading the notepad took longer than %d s" % timeout)
+                self.cv.wait(1.0)
+            events = list(run.events)
+        last = events[-1]
+        if last["event"] != "done":
+            raise LiveError(last.get("error") or "reading the notepad failed")
+        ev = next((e for e in events if e.get("event") == "kv"), None)
+        if ev is None:
+            raise LiveError("the engine sent no notepad")
+        out = {"kv": ev, "model": dict(self.model or {}), "probe": probe_info, "read_at": _now()}
+        out.update(self.kv_words(ev, out["model"].get("path"), out["read_at"]))
+        with open(os.path.join(folder, "notepad.json"), "w", encoding="utf-8") as fh:
+            json.dump(out, fh, ensure_ascii=False)
+        return out
+
+    def kv_part(self, i, row0=0, nrows=None):
+        """The stored numbers of one part of the last notepad read, rows row0 .. row0+nrows, exactly as llama.cpp
+        stores them (F16, BF16 or F32, little-endian, row after row). Returns (bytes, part)."""
+        folder = os.path.join(self.dir, "kv")
+        try:
+            with open(os.path.join(folder, "notepad.json"), encoding="utf-8") as fh:
+                parts = json.load(fh)["kv"]["parts"]
+        except (OSError, ValueError, KeyError):
+            raise KeyError("no notepad has been read yet") from None
+        i = int(i)
+        if not 0 <= i < len(parts):
+            raise KeyError("no such part")
+        p = parts[i]
+        row0 = max(0, min(int(row0), p["rows"]))
+        n = p["rows"] - row0 if nrows is None else max(0, min(int(nrows), p["rows"] - row0))
+        size = n * p["row_bytes"]
+        if size > self.KV_PART_MAX:
+            raise ValueError("ask for at most %d bytes at a time" % self.KV_PART_MAX)
+        with open(os.path.join(folder, "notepad.bin"), "rb") as fh:
+            fh.seek(p["offset"] + row0 * p["row_bytes"])
+            data = fh.read(size)
+        if len(data) != size:
+            raise ValueError("the notepad file is shorter than its layout says")
+        return data, p
+
+    def kv_last(self):
+        """The last notepad read (notepad.json), for a page opened later or a second window. A read kept by an older
+        icecore has no words: they are found the same way now (kv_words)."""
+        try:
+            with open(os.path.join(self.dir, "kv", "notepad.json"), encoding="utf-8") as fh:
+                out = json.load(fh)
+        except (OSError, ValueError):
+            raise KeyError("no notepad has been read yet") from None
+        if "words" not in out:
+            out.update(self.kv_words(out.get("kv") or {}, (out.get("model") or {}).get("path"), out.get("read_at")))
+        return out
+
+    KV_WORDS_ANSWERS = 30   # answers looked through, newest first, for the words on the notepad
+
+    def kv_words(self, kv, model_path, before=None):
+        """The word at each row of the notepad (the first `kv` section's positions): Live's own steps, newest answer
+        first, so a position written again by a later answer gets the later word. Each word is [piece, kind]: "tpl"
+        (the chat template), "you" (the question) or "ans" (the answer), the same rule as the page's dock
+        (web/src/live_explore.js, lxReadDone); None where no answer of this model says. Also the answer the notepad
+        was read after ({id, question}): the newest of this model before the read."""
+        notes = next((s for s in (kv.get("sections") or []) if s.get("kind") == "kv"), None)
+        pos = list((notes or {}).get("pos") or [])
+        want, got, after = set(pos), {}, None
+        for k, meta in enumerate(m for m in self.answers() if (m.get("model") or {}).get("path") == model_path
+                                 and m.get("state") in TERMINAL and not (before and (m.get("finished") or "") > before)):
+            if k >= self.KV_WORDS_ANSWERS or len(got) >= len(want):
+                break
+            try:
+                a = self.answer(meta["id"])
+            except (KeyError, OSError, ValueError):
+                continue
+            if after is None:
+                after = {"id": meta["id"], "question": meta.get("question") or ""}
+            for p, w in _answer_words(a).items():
+                if p in want and p not in got:
+                    got[p] = w
+        return {"words": [got.get(p) for p in pos], "after": after}
+
+
+def _tag(piece):
+    return piece in ("<think>", "</think>") or (piece.startswith("<|") and piece.endswith("|>") and "|" not in piece[2:-2])
+
+
+def _answer_words(a):
+    """position -> [piece, kind] for one answer's steps (see Session.kv_words)."""
+    req = a.get("request") or {}
+    users = [m.get("content") or "" for m in (req.get("messages") or []) if m.get("role") == "user"]
+    q = (users[-1] if users else req.get("prompt") or (a.get("meta") or {}).get("question") or "").strip()
+    steps = [e for e in a.get("events") or [] if e.get("event") == "step" and e.get("phase") in ("read", "write")]
+    reads = [e for e in steps if e["phase"] == "read"]
+    text = "".join(e["token"]["piece"] for e in reads)
+    k = text.rfind(q) if q else -1
+    out, at = {}, 0
+    for e in steps:
+        piece = e["token"]["piece"]
+        if e["phase"] == "read":
+            b, at = at, at + len(piece)
+            tpl = _tag(piece) if k < 0 else not (at > k and b < k + len(q))
+            out[e["pos"]] = [piece, "tpl" if tpl else "you"]
+        else:
+            out[e["pos"]] = [piece, "tpl" if _tag(piece) else "ans"]
+    return out

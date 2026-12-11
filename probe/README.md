@@ -210,7 +210,7 @@ Events:
      "memory": {"pos_min", "pos_max", "n_ctx", "state_bytes"}, "read": {"tokens", "decode_ms", "wall_ms", "tok_s"}, "write": {..., "wall_tok_s"}, "timing_is"}
     {"event": "error", "error"}
 
-The `ready` event's `probe` says which live requests this probe knows beyond the basic ones: `"features": ["attn", "speed", "dice", "top_k_top_p"]`.
+The `ready` event's `probe` says which live requests this probe knows beyond the basic ones: `"features": ["attn", "speed", "dice", "top_k_top_p", "kv"]`.
 
 **The dice tray**: `{"dice": {"messages" | "prompt", "think": false, "top_k": 40, "top_p": 0.95, "temp": 0.8,
 "seed": 1, "rolls": 1, "show": 200, "beyond": 12}}` reads the prompt (sharing memory with the last request, like an
@@ -306,6 +306,52 @@ node, every head, through the eval callback. Live's own context and memory are n
 - `outside`: the most any head gave to cells after the word. The mask makes it zero; it is sent so a page can check that.
 - `sum_min` / `sum_max`: each head's row sum. It is 1, unless the model keeps an attention sink.
 - The ready event's `probe.features` lists `attn`; the helper (`POST /api/live/attn`) checks it first.
+
+#### Look inside the notepad: `{"kv": {"file": "<path>", "check": true}}`
+
+The memory Live's context holds for the conversation right now (floor 6's room), as llama.cpp holds it. The probe asks
+for sequence 0's saved bytes (`llama_state_seq_get_data`, the bytes llama-server writes when it saves a slot) and
+reads them with llama.cpp b13019's own layout: `llama_kv_cache::state_write` (cells, then every layer's keys, then
+its values, row by row or, with `v_trans`, column by column), `llama_memory_recurrent::state_write` (one cell, then
+every recurrent layer's conv rows, PLE rows where the file has PLE, then its state), and the hybrid memories, which
+write the attention part, then the recurrent part, then the indexer's keys. A window model writes two notepads, the
+layers that keep every word first. Which layer is attention, recurrent or indexer comes from the file's own tables
+(`attn_k`, `ssm_*`, `indexer.k_proj`). Every byte must be accounted for: a layout that leaves bytes over or runs short
+is refused with the reason, and nothing is drawn.
+
+The rows of every part go to `file`, one part after another, each row after row in the type llama.cpp stores
+(F16, BF16 or F32, little-endian). A transposed value is put back row by row; no number is changed.
+
+    {"event": "kv", "bytes", "file", "file_bytes", "layout", "pos_min", "pos_max", "cell_ext",
+     "layers": {"attention", "indexer", "running", "total"},
+     "sections": [{"kind": "kv" | "kv_k_only" | "recurrent", "cells", "n_layer", "v_trans", "bytes", "pos": [...]}],
+     "parts": [{"group": "notes" | "index" | "summary", "what": "key" | "value" | "conv" | "ple_conv" | "state",
+                "section", "slot", "il", "type", "rows", "cols", "row_bytes", "transposed", "offset",
+                "min", "max", "mean_abs", "not_finite"}],
+     "check": null | {...}, "read_ms", "all_ms", "source"}
+    {"event": "done", "reason": "kv"}
+
+- `il` is the model layer, `null` where the file alone doesn't say (the two notepads of a window model).
+- `rows` are cells: one per word kept for notes (`sections[].pos` says which words), one for a running memory.
+
+`check` proves the bytes are the live memory, then puts the memory back byte for byte (`memory_restored`):
+
+- `second_way`: one more token (the BOS token, at `pos_max + 1`) is read while the eval callback catches each
+  attention layer's last `Kcur-<il>` and `Vcur-<il>` (after RoPE, the tensors llama.cpp stores). Rounded to the stored
+  type they must equal the new stored row exactly (`layers_equal` of `layers_checked`, `numbers_checked`), and every
+  older row must be unchanged (`old_rows_unchanged`). Needs the callback (not `--no-callback`). With two notepads
+  (a full one and a window one, e.g. Gemma 3) the saved bytes don't say which layer each slot is: each key slot is
+  matched to the one caught layer whose keys it equals exactly, only as a clean one-to-one fit (`matched_by_value`;
+  slots with no single match or a shared match count in `unmatched` and are not checked). The values of a matched
+  slot are then compared on their own, so they stay an independent check.
+- `reload`: the memory is wiped (`llama_memory_clear`), the bytes are loaded back (`llama_state_seq_set_data`) and the
+  same token is read again: the scores must be identical (`scores_identical`, `max_diff`).
+- `planted`: the first notes layer's keys, and the first running memory's state, zeroed before loading back: the
+  scores must change (`scores_changed`).
+- `planted_layout`: the bytes cut short, with extra bytes, the cells read with the wrong extra-position rule, and the
+  wrong kind of memory: the reader must refuse each (`refused`, `why`).
+- The ready event's `probe.features` lists `kv`; the helper (`POST /api/live/kv`, rows from `GET /api/live/kv/part`)
+  checks it first.
 
 ### `roads [--type q4_K] [--mib 512]`
 The memory roads (floor 0). No model is loaded. On each device a table of `--type` (the open model's biggest
