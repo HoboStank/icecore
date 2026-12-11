@@ -536,6 +536,16 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
   border-top: 2px solid var(--s0); box-shadow: 0 -8px 30px rgba(0,0,0,.45); }
 .kv-x { position: absolute; top: 6px; right: 8px; z-index: 1; padding: 2px 10px; }
 .kv-dcols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 22px; align-items: start; padding-right: 30px; }
+/* a short screen: the size drawer comes in two steps instead of shrinking its text (kvFitDrawer switches it) */
+.kv-dtabs { display: none; gap: 6px; margin: 0 0 8px; }
+.kv-tabbed .kv-dtabs { display: flex; }
+.kv-dtabs button.on { color: var(--bg); background: var(--s0); border-color: var(--s0); }
+.kv-tabbed[data-t="1"] .kv-dcols { grid-template-columns: minmax(0, 1fr); }
+.kv-tabbed[data-t="1"] .kv-dcols > :not(.kv-c1), .kv-tabbed[data-t="2"] .kv-dcols > .kv-c1 { display: none; }
+.kv-tabbed[data-t="2"] .kv-dcols { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.kv-tabbed .kv-c1 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); column-gap: 18px; align-items: start; }
+.kv-tabbed .kv-c1 > * { grid-column: 1; }
+.kv-tabbed .kv-c1 > .kv-pad { grid-column: 2; grid-row: 1 / span 4; }
 .kv-dcols2 { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 22px; align-items: start; padding-right: 30px; }
 .kv-drawer .dt-h { margin: 0 0 6px; }
 .kv-drawer .dt-h ~ .dt-h, .kv-drawer div + div > .dt-h { margin-top: 10px; }
@@ -926,6 +936,10 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
 .dt-src code { font-size: 10.5px; color: var(--faint); }
 .dt-need { max-width: 720px; }
 #info .dt-chain { padding: 6px 10px; margin: 4px 0; }
+/* in the room itself (no model loaded yet) the five steps sit side by side, like links in a chain, so the page fits 1366x768 */
+.dt-room > .dt-chain { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 12px; }
+.dt-room > .dt-chain .dt-h { grid-column: 1 / -1; }
+.dt-room > .dt-chain .dt-step { border-bottom: none; align-content: start; }
 @media (max-width: 1280px) { .dt-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- floor 1, the warehouse (floor_file.js) ---- */

@@ -236,6 +236,7 @@ function kvDrawer(which) {
     which === "size" ? kvDrawSize() : which === "real" ? kvDrawReal() : kvDrawHow()}</div>`;
   host.appendChild(d);
   $(".kv-x", d).onclick = () => kvDrawer(null);
+  $$(".kv-dtabs button", d).forEach(b => b.onclick = () => { KV.dtab = b.dataset.t; kvFitDrawer(); });
   const sh = KV.sh;
   if (which === "size") {
     const w = $("#kv-w", d);
@@ -255,6 +256,13 @@ function kvFitDrawer() {
   d.style.maxHeight = Math.max(80, b.bottom - t - 1) + "px";
   let z = 1;
   inner.style.zoom = 1;
+  // too short for the size drawer at full size: two steps (the what-if, then its size and one note) keep the text full size
+  d.classList.remove("kv-tabbed");
+  if (d.dataset.d === "size" && d.scrollHeight > d.clientHeight + 1) {
+    d.classList.add("kv-tabbed");
+    d.dataset.t = KV.dtab || "1";
+    $$(".kv-dtabs button", d).forEach(b => b.classList.toggle("on", b.dataset.t === d.dataset.t));
+  }
   for (let k = 0; k < 6 && z > 0.6; k++) {
     if (d.scrollHeight <= d.clientHeight + 1) break;
     z = Math.max(0.6, z * d.clientHeight / d.scrollHeight - 0.01);
@@ -264,8 +272,9 @@ function kvFitDrawer() {
 function kvDrawSize() {
   const maxW = Math.max(8192, M.ctx || 0);   // Live's context (KV_SRC.liveCtx) or the file's longest
   const read = klOpen() ? KL.res : null, notes = read && read.kv.sections.find(s => s.kind === "kv");
-  return `<div class="kv-dcols">
-    <div><div class="dt-h">What-if: worked out from the file <span class="dim">each row a layer, each column a stretch of words</span></div>
+  return `<div class="kv-dtabs"><button data-t="1">The what-if</button><button data-t="2">Its size and one note</button></div>
+  <div class="kv-dcols">
+    <div class="kv-c1"><div class="dt-h">What-if: worked out from the file <span class="dim">each row a layer, each column a stretch of words</span></div>
       <div class="kv-dial"><label for="kv-w"><b>words in the chat</b></label>
         <input type="range" id="kv-w" min="1" max="${maxW}" step="1" value="${KV.words}" aria-label="words in the chat">
         <output id="kv-wo" data-nonum="label"></output></div>

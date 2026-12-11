@@ -243,7 +243,9 @@ function fillSwitcher() {
   sel.innerHTML = example + ms.map(m => `<option value="${esc(m.id)}"${m.id === STATE.modelId ? " selected" : ""}>${esc(modelLabel(m))}</option>`).join("") ||
     `<option>no models found yet</option>`;
   sel.disabled = !ms.length;
-  sel.dataset.tip = "Switch to any model icecore found on this PC (Start page lists them all).";
+  // a long name is cut off in the narrow picker (1366x768): the tip says it in full
+  const cur = ms.find(m => m.id === STATE.modelId);
+  sel.dataset.tip = `<b>${esc(cur ? modelLabel(cur) : M.name + " (built-in example)")}</b><br>Switch to any model icecore found on this PC (Start page lists them all).`;
 }
 async function openModel(id, get = API.get) {
   const h = await get("/api/model?id=" + encodeURIComponent(id));
