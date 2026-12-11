@@ -12,7 +12,8 @@ pins.json                               pinned downloads: uv, llama.cpp build, i
 pyproject.toml                          the helper package (runtime: Python standard library only)
 helper/icecore/                         the helper (Python, serves on 127.0.0.1 only)
   __main__.py   start: python -m icecore [--port N] [--home DIR] [--no-browser]
-  server.py     HTTP server + JSON API (/api/...) + serves web/dist/index.html
+  server.py     HTTP server (127.0.0.1 only) + serves web/dist/index.html
+  api.py        the JSON API: every /api/... route the pages use
   gguf.py       GGUF reader (header, metadata, tensor table; never loads weights)
   dequant.py    decode real rows / blocks of a tensor (byte-exact against the gguf package)
   classify.py   model / vision helper / MTP draft / imatrix / LoRA adapter, from the header
@@ -23,7 +24,10 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
                 programs hold (NVML, by bus id)
   runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
-  probe.py      runs icecore-probe (trace, weights, diff, tokenize, devices)
+  probe.py      runs icecore-probe (version, devices, tokenize, chat, eval, roads, trace, weights, lora)
+  diff.py       Your project: a fine-tune compared with its starting model, table by table; a LoRA adapter's targets
+  shortcut.py   the desktop shortcut the start script makes on the first run
+  winrt.py      Windows only: checks for Microsoft's Visual C++ runtime that llama.cpp and icecore-probe need
   cardcheck.py  what the pages say when llama.cpp's build can't run on this card
   netlog.py     the helper's own connection log (every outgoing connection, with reason)
 probe/                                  icecore-probe (C++, llama.cpp library at the pinned build)
@@ -88,6 +92,10 @@ GET  /api/live/state                 phase: off | loading | measuring | ready | 
 POST /api/live/ask     {messages | prompt, max, think, temp, seed, top_k, top_p, top}   409 unless ready; {answer: id, meta}
 POST /api/live/dice    {messages | prompt, think, top_k, top_p, temp, seed, rolls}   409 unless ready; the dice tray:
                                      {dice, done, model, probe}, nothing kept (probe request `dice`, probe/README.md)
+POST /api/live/attn    {messages | prompt, think, word}   409 unless ready; floor 5: one word's attention to every
+                                     earlier word, every attention layer and head (probe request `attn`), nothing kept
+POST /api/live/speed   {messages | prompt, think, max, sweep, tokens}   409 unless ready; floor 8: reading and writing
+                                     speed measured apart (probe request `speed`), nothing kept
 GET  /api/live/stream?answer=ID[&from=N]   server-sent events: "id: N" + the probe's own JSON line, then "end";
                                      the browser's EventSource resumes after Last-Event-ID by itself
 GET  /api/live/answer?id=ID[&from=N] the whole answer (meta, request, events), from memory or from its file

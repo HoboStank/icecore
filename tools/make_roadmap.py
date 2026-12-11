@@ -13,18 +13,18 @@ OUT = os.path.join(ROOT, "docs", "roadmap", "cutaway.svg")
 # bottom to top: (number, name, analogy, state, next)
 # state: "built" (icecore shows it), "part" (some of it is shown), "none" (nothing yet)
 FLOORS = [
-    (0, "The machine", "the ground the building stands on", "part", False),
+    (0, "The machine", "the ground the building stands on", "built", False),
     (1, "The file", "a warehouse of packed boxes", "built", False),
-    (2, "Loading and placement", "which boxes go on the desk, which stay in the cellar", "part", False),
-    (3, "Prompt and chat template", "the envelope your letter goes in", "part", False),
-    (4, "Tokenizer", "cutting the letter into numbered bricks", "part", False),
+    (2, "Loading and placement", "which boxes go on the desk, which stay in the cellar", "built", False),
+    (3, "Prompt and chat template", "the envelope your letter goes in", "built", False),
+    (4, "Tokenizer", "cutting the letter into numbered bricks", "built", False),
     (5, "The model", "the factory floor", "built", False),
-    (6, "KV cache and context", "the notepad of everything said so far", "part", True),
-    (7, "Next word and sampling", "the dice roll at the end of the line", "part", True),
-    (8, "Runtime and serving", "the shop counter", "part", False),
-    (9, "Apps on top: RAG, tools, agents", "helpers who can look things up and use tools", "none", False),
-    (10, "Changing a model: fine-tune, LoRA", "the renovation crew", "part", False),
-    (11, "Evals", "the building inspector", "none", False),
+    (6, "KV cache and context", "the notepad of everything said so far", "built", False),
+    (7, "Next word and sampling", "the dice roll at the end of the line", "built", False),
+    (8, "Runtime and serving", "the shop counter", "built", False),
+    (9, "Apps on top: RAG, tools, agents", "helpers who can look things up and use tools", "built", False),
+    (10, "Changing a model: fine-tune, LoRA", "the renovation crew", "built", False),
+    (11, "Evals", "the building inspector", "built", False),
 ]
 
 STATE = {

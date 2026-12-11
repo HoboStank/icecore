@@ -7,13 +7,11 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-## [1.2.0] - not released yet (test version: 1.2.0rc3)
+## [1.2.0] - 2026-12-11
 
 The building: a new home screen that draws local AI as twelve floors, and a room of its own for every one of them.
 
 ### Added
-
-New in 1.2.0rc3 (2026-12-11):
 
 - **Floor 6: look inside the notepad.** The notepad room shows the KV cache as the running model really holds it:
   one row per word with the word written beside it, every stored number a stripe of colour, and hovering shows the
@@ -26,9 +24,6 @@ New in 1.2.0rc3 (2026-12-11):
   is, the check and how it works sit behind three buttons under the picture, and the notepad can open in its own window.
 - **A Chat tab on floor 6.** Ask the model from the notepad's own page. A few ready-written answers from icecore
   explain what you see, marked apart from the model's own words.
-
-Already in 1.2.0rc1 and 1.2.0rc2:
-
 - **Floor 9, helpers in the shop** (retrieval, tool calls, agents), its own room in the building. One question run
   four ways through Live: alone, with notes from a small filing cabinet pasted in, with a calculator the model can call,
   and as an agent that can look things up and calculate in turn. Each step shows how big the envelope got, how much of
@@ -85,6 +80,13 @@ Already in 1.2.0rc1 and 1.2.0rc2:
   side. Open it from Live's "next word" box, or at `#/dice`. It needs icecore-probe 1.2.0.
 - icecore-probe 1.2.0 also has a `dice` request in `live` (llama.cpp's samplers one at a time on the real scores, and the die
   thrown as often as asked), and `top_k` and `top_p` for answers written with a temperature.
+
+### Changed
+
+- Small screens: the dice tray, floor 6's "How big is it?" drawer, the model picker and the question box fit a
+  1366x768 screen. With no model loaded the dice tray's five steps sit side by side, and the drawer comes in two steps
+  when it can't fit at full size. Big screens are unchanged.
+- CONTRIBUTORS.md adds new helpers by itself, and lists zwehn and Gymnast4777.
 
 ## [1.1.0] - 2026-12-09
 

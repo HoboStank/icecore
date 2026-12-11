@@ -32,6 +32,7 @@ body:
       label: Which part?
       options:
         - The start script / first run
+        - The building / a floor room
         - Start
         - Explore
         - Follow one word
@@ -39,6 +40,7 @@ body:
         - Your project
         - Live
         - Quiz
+        - The dice tray
         - Something else
     validations:
       required: true
