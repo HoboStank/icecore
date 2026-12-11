@@ -72,3 +72,46 @@ def test_windows_probe_archive_carries_the_notices(tmp_path):
         pytest.skip("icecore-probe.exe is not built here")
     with zipfile.ZipFile(path) as zf:
         assert {"icecore-probe.exe", "LICENSE", "THIRD-PARTY-NOTICES.md"} <= set(zf.namelist())
+
+
+def _fake_artifact(d, binary, data):
+    """A probe-workflow artifact as `gh run download` unpacks it: the probe, the notices and SHA256SUMS."""
+    import hashlib
+    import shutil
+    d.mkdir()
+    (d / binary).write_bytes(data)
+    for n in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+        shutil.copy(os.path.join(ROOT, n), d / n)
+    (d / "SHA256SUMS").write_text("".join(f"{hashlib.sha256((d / n).read_bytes()).hexdigest()}  {n}\n"
+                                          for n in (binary, "LICENSE", "THIRD-PARTY-NOTICES.md")))
+
+
+def test_ci_probes_are_packed_the_same_every_time(tmp_path):
+    import zipfile
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    _fake_artifact(ci / make_release.CI_WINDOWS, "icecore-probe.exe", b"MZ windows probe")
+    _fake_artifact(ci / make_release.CI_LINUX, "icecore-probe", b"\x7fELF linux probe")
+    sums = []
+    for out in ("a", "b"):
+        assert make_release.main([str(tmp_path / out), "--allow-dev", "--ci-probes", str(ci)]) == 0
+        sums.append((tmp_path / out / "SHA256SUMS").read_text())
+    assert sums[0] == sums[1]
+    assert "icecore-probe-linux-x64.tar.gz" in sums[0] and "icecore-probe-windows-x64.zip" in sums[0]
+    with tarfile.open(tmp_path / "a" / "icecore-probe-linux-x64.tar.gz") as tf:
+        m = {x.name: x for x in tf.getmembers()}
+        assert set(m) == {"icecore-probe", "LICENSE", "THIRD-PARTY-NOTICES.md"}
+        assert m["icecore-probe"].mode == 0o755 and tf.extractfile(m["icecore-probe"]).read() == b"\x7fELF linux probe"
+    with zipfile.ZipFile(tmp_path / "a" / "icecore-probe-windows-x64.zip") as zf:
+        assert zf.read("icecore-probe.exe") == b"MZ windows probe"
+
+
+def test_ci_probes_refuse_a_changed_file(tmp_path):
+    ci = tmp_path / "ci"
+    ci.mkdir()
+    _fake_artifact(ci / make_release.CI_WINDOWS, "icecore-probe.exe", b"MZ windows probe")
+    _fake_artifact(ci / make_release.CI_LINUX, "icecore-probe", b"\x7fELF linux probe")
+    (ci / make_release.CI_LINUX / "icecore-probe").write_bytes(b"\x7fELF something else")
+    with pytest.raises(SystemExit, match="SHA256SUMS says"):
+        make_release.main([str(tmp_path / "out"), "--allow-dev", "--ci-probes", str(ci)])
+    assert not (tmp_path / "out" / "SHA256SUMS").exists(), "nothing is written when an artifact fails its check"
