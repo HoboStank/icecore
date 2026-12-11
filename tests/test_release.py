@@ -74,11 +74,12 @@ def test_windows_probe_archive_carries_the_notices(tmp_path):
         assert {"icecore-probe.exe", "LICENSE", "THIRD-PARTY-NOTICES.md"} <= set(zf.namelist())
 
 
+
 def _fake_artifact(d, binary, data):
     """A probe-workflow artifact as `gh run download` unpacks it: the probe, the notices and SHA256SUMS."""
     import hashlib
     import shutil
-    d.mkdir()
+    d.mkdir(parents=True)
     (d / binary).write_bytes(data)
     for n in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
         shutil.copy(os.path.join(ROOT, n), d / n)
@@ -86,18 +87,42 @@ def _fake_artifact(d, binary, data):
                                           for n in (binary, "LICENSE", "THIRD-PARTY-NOTICES.md")))
 
 
-def test_ci_probes_are_packed_the_same_every_time(tmp_path):
+def _fake_ci(monkeypatch, run=None, diff=0, linux=b"\x7fELF linux probe"):
+    """Stand-ins for gh and git: `run` is what `gh run view` says, `diff` the exit code of the probe-source diff."""
+    import json
+    import subprocess
+    run = run or {"headSha": "a" * 40, "conclusion": "success", "workflowName": "probe"}
+    calls = []
+
+    def fake(cmd):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "run", "view"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(run), "")
+        if cmd[:2] == ["git", "diff"]:
+            return subprocess.CompletedProcess(cmd, diff, "", "bad object" if diff > 1 else "")
+        if cmd[:3] == ["gh", "run", "download"]:
+            import pathlib
+            dest = pathlib.Path(cmd[cmd.index("-D") + 1])
+            _fake_artifact(dest / make_release.CI_WINDOWS, "icecore-probe.exe", b"MZ windows probe")
+            _fake_artifact(dest / make_release.CI_LINUX, "icecore-probe", b"\x7fELF linux probe")
+            if linux != b"\x7fELF linux probe":
+                (dest / make_release.CI_LINUX / "icecore-probe").write_bytes(linux)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(cmd)
+    monkeypatch.setattr(make_release, "_run", fake)
+    return calls
+
+
+def test_ci_probes_are_packed_the_same_every_time(tmp_path, monkeypatch):
     import zipfile
-    ci = tmp_path / "ci"
-    ci.mkdir()
-    _fake_artifact(ci / make_release.CI_WINDOWS, "icecore-probe.exe", b"MZ windows probe")
-    _fake_artifact(ci / make_release.CI_LINUX, "icecore-probe", b"\x7fELF linux probe")
+    calls = _fake_ci(monkeypatch)
     sums = []
     for out in ("a", "b"):
-        assert make_release.main([str(tmp_path / out), "--allow-dev", "--ci-probes", str(ci)]) == 0
+        assert make_release.main([str(tmp_path / out), "--allow-dev", "--ci-run", "123"]) == 0
         sums.append((tmp_path / out / "SHA256SUMS").read_text())
     assert sums[0] == sums[1]
     assert "icecore-probe-linux-x64.tar.gz" in sums[0] and "icecore-probe-windows-x64.zip" in sums[0]
+    assert ["git", "diff", "--quiet", "a" * 40, "--", *make_release.PROBE_SOURCE] in calls
     with tarfile.open(tmp_path / "a" / "icecore-probe-linux-x64.tar.gz") as tf:
         m = {x.name: x for x in tf.getmembers()}
         assert set(m) == {"icecore-probe", "LICENSE", "THIRD-PARTY-NOTICES.md"}
@@ -106,12 +131,15 @@ def test_ci_probes_are_packed_the_same_every_time(tmp_path):
         assert zf.read("icecore-probe.exe") == b"MZ windows probe"
 
 
-def test_ci_probes_refuse_a_changed_file(tmp_path):
-    ci = tmp_path / "ci"
-    ci.mkdir()
-    _fake_artifact(ci / make_release.CI_WINDOWS, "icecore-probe.exe", b"MZ windows probe")
-    _fake_artifact(ci / make_release.CI_LINUX, "icecore-probe", b"\x7fELF linux probe")
-    (ci / make_release.CI_LINUX / "icecore-probe").write_bytes(b"\x7fELF something else")
-    with pytest.raises(SystemExit, match="SHA256SUMS says"):
-        make_release.main([str(tmp_path / "out"), "--allow-dev", "--ci-probes", str(ci)])
-    assert not (tmp_path / "out" / "SHA256SUMS").exists(), "nothing is written when an artifact fails its check"
+@pytest.mark.parametrize("case, match", [
+    ({"diff": 1}, "probe source differs"),                     # an older run: its files all check out, but it's stale
+    ({"diff": 128}, "git fetch first"),                        # a commit this checkout doesn't have
+    ({"run": {"headSha": "a" * 40, "conclusion": "failure", "workflowName": "probe"}}, "successful run"),
+    ({"run": {"headSha": "a" * 40, "conclusion": "success", "workflowName": "ci"}}, "successful run"),
+    ({"linux": b"\x7fELF something else"}, "SHA256SUMS says"),  # a file changed after the run
+])
+def test_ci_probes_refuse_a_run_that_isnt_this_checkouts(tmp_path, monkeypatch, case, match):
+    _fake_ci(monkeypatch, **case)
+    with pytest.raises(SystemExit, match=match):
+        make_release.main([str(tmp_path / "out"), "--allow-dev", "--ci-run", "123"])
+    assert not (tmp_path / "out" / "SHA256SUMS").exists(), "nothing is written when a check fails"
