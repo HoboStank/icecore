@@ -11,6 +11,10 @@ bottom and climbs to the top, and on each floor you can stop and look at what ha
 The picture is drawn by [`tools/make_roadmap.py`](../../tools/make_roadmap.py). To change a floor's state, edit its
 `FLOORS` table and run `python tools/make_roadmap.py`.
 
+**Update for 1.2.0 (11 Dec 2026):** every floor now has its own room in icecore's home screen, the building
+(`#/floor/0` to `#/floor/11`), and the build order below is done. The short table shows today's state; the floor
+details further down are the plan as it was read on 9 Dec, kept as written.
+
 ## Three rules
 
 1. **One trace runs through every floor.** One prompt, followed all the way up. Every floor adds its own view of that
@@ -39,18 +43,18 @@ Short form first, then each floor in detail.
 
 | # | Floor | Analogy | State | Where it lives today |
 |---|---|---|---|---|
-| 0 | The machine | the ground the building stands on | partly | Start page, `machine.py` |
-| 1 | The file | a warehouse of packed boxes | shown | Explore, How it's stored, Quiz |
-| 2 | Loading and placement | which boxes go on the desk, which stay in the cellar | partly | Start page (fit), the engine's expert cache |
-| 3 | Prompt and chat template | the envelope your letter goes in | partly | Live marks template words |
-| 4 | Tokenizer | cutting the letter into numbered bricks | partly | Follow one word, Live chips |
-| 5 | The model | the factory floor | shown | Explore, Follow one word, Live |
-| 6 | KV cache and context | the notepad of everything said so far | partly | Start page (context MiB), Live reuse |
-| 7 | Next word and sampling | the dice roll at the end of the line | partly | next-word chances in Follow and Live |
-| 8 | Runtime and serving | the shop counter | partly | Live speeds, the engine |
-| 9 | Apps on top: RAG, tools, agents | helpers who look things up and use tools | not started | |
-| 10 | Changing a model: fine-tune, LoRA | the renovation crew | partly | Your project |
-| 11 | Evals | the building inspector | not started | correctness checks only |
+| 0 | The machine | the ground the building stands on | shown | floor 0 room (memory roads), Start page |
+| 1 | The file | a warehouse of packed boxes | shown | floor 1 room (the warehouse), Explore, How it's stored, Quiz |
+| 2 | Loading and placement | which boxes go on the desk, which stay in the cellar | shown | floor 2 room (desk and cellar), Start page (fit) |
+| 3 | Prompt and chat template | the envelope your letter goes in | shown | floor 3 room (the envelope), Live marks template words |
+| 4 | Tokenizer | cutting the letter into numbered bricks | shown | floor 4 room (numbered bricks), Follow one word, Live chips |
+| 5 | The model | the factory floor | shown | Explore, Follow one word, Live; floor 5 room (looking back: attention) |
+| 6 | KV cache and context | the notepad of everything said so far | shown | floor 6 room (the notepad, and a look inside it) |
+| 7 | Next word and sampling | the dice roll at the end of the line | shown | floor 7 room (the dice tray, `#/dice`) |
+| 8 | Runtime and serving | the shop counter | shown | floor 8 room (the counter), Live speeds |
+| 9 | Apps on top: RAG, tools, agents | helpers who look things up and use tools | shown | floor 9 room (helpers in the shop) |
+| 10 | Changing a model: fine-tune, LoRA | the renovation crew | shown | floor 10 room (the renovation), Your project |
+| 11 | Evals | the building inspector | shown | floor 11 room (the inspector) |
 
 ### 0. The machine
 
@@ -279,6 +283,8 @@ The first plan had ten floors. Reading the code changed three things:
    is just as deep (17 number types decoded byte by byte).
 
 ## What to build next
+
+Done in 1.2.0: all of the steps below, so every floor has a room. Kept as the plan it was.
 
 Build order is not floor order. This is the order that reuses the most of what already exists:
 

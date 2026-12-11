@@ -31,7 +31,8 @@ a clone of mine, made locally on my PC. It still needs a touch-up, so bear with 
 1. From the **Releases** page, download the start script for your system: `icecore-windows.bat` or `icecore-linux.sh`.
 2. **Windows:** double-click `icecore-windows.bat`.
    **Linux:** open a terminal in the folder and run `bash icecore-linux.sh`.
-3. Your browser opens icecore. On the **Start** page, pick one of the models it found, or add a file.
+3. Your browser opens icecore on the **Building**, its home screen, with the first model it found. On the **Start**
+   page, pick another one, or add a file.
 
 The first run sets everything up in one folder and needs the internet once. It downloads three things, and checks each
 against its published fingerprint (`sha256`) before using it:
@@ -84,8 +85,8 @@ icecore is new and has been tested properly on two PCs:
 On a third PC, an Ubuntu server with an RTX 3060, icecore 1.0.1 didn't find the card and used the CPU build. We don't know
 why yet (issue #6).
 
-New in 1.1: a model that is bigger than your card's memory is split between the card and normal memory, the way llama.cpp's
-fit calculator plans it, for Live and for Follow one word. The test version of 1.1 did that on one of those 8 GB cards with
+Since 1.1, a model that is bigger than your card's memory is split between the card and normal memory, the way llama.cpp's
+fit calculator plans it, for Live and for Follow one word. That was tested on one of those 8 GB cards with
 Qwen3 30B A3B (a 14.7 GB file): about 10 tokens a second with Live off, and 8 to 9 with Live on. It also worked with an
 18.6 GB file on the RTX 5090 told to use only about 7 GB.
 
@@ -108,12 +109,15 @@ Something broken? Use the **Something is broken** form and add the start log. Mo
 
 | Page | What it shows |
 |---|---|
+| Building | the home screen: local AI drawn as twelve floors, from your machine to the inspector on the roof, with one prompt carried up through them; click a floor for its own room, with your model's real numbers |
 | Start | your machine (measured) and the models on it, and whether each fits, from llama.cpp's own fit calculator |
 | Explore | the whole model, then a layer, a part, an expert, and one neuron's real weights; with Live on, the parts the model really uses light up as it writes |
 | Follow one word | your words traced through the model on your PC: each layer's output, the experts the router picked, the next-word scores |
 | How it's stored | one real block of your file, decoded byte by byte, with the rounding step of every number |
 | Your project | your file compared with its starting model, table by table; a LoRA adapter's targets |
 | Quiz | questions built from your model's own file |
+| The dice tray | how the next word is picked: your model's real chances, each of llama.cpp's samplers one at a time, and the die itself (floor 7, or from Live's next-word box) |
+| Start here | what icecore is, how to start it, how to remove it, and why nothing leaves your PC |
 
 ### Live
 

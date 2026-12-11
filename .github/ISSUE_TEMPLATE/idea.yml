@@ -20,6 +20,7 @@ body:
       label: Which part?
       options:
         - A new page
+        - The building / a floor room
         - Start
         - Explore
         - Follow one word
@@ -27,6 +28,7 @@ body:
         - Your project
         - Live
         - Quiz
+        - The dice tray
         - The explanations (wording, help text)
         - Install / start script
         - Something else
