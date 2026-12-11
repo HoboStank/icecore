@@ -22,9 +22,9 @@ is shown, and the parts icecore can't explain yet say so.
 *The 6 minute tutorial: setting it up from scratch and every page (mp4, 40 MB: click to download it). The voice is
 a clone of mine, made locally on my PC. It still needs a touch-up, so bear with me; the captions are correct.*
 
-> Status: 1.2.0rc3, a test version of 1.2, with the building: a new home screen and a room for every one of its
-> twelve floors, and a notepad you can look inside. The latest normal release is 1.1.0. Windows and Linux. Mac comes
-> later. Only a few PCs have tried icecore so far, so see "Tested so far" below, and please tell us how it goes on yours.
+> Status: version 1.2.0, with the building: a new home screen and a room for every one of its twelve floors, and a
+> notepad you can look inside. Windows and Linux. Mac comes later. Only a few PCs have tried icecore so far, so see
+> "Tested so far" below, and please tell us how it goes on yours.
 
 ## Start it
 
