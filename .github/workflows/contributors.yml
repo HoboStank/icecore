@@ -1,0 +1,50 @@
+# Everyone who helps is listed in CONTRIBUTORS.md: when someone opens an issue or has a pull request merged, this adds
+# them (tools/contributors.py) and opens a pull request with the new lines. Pull requests made by this workflow don't
+# start other workflows by themselves, so it starts the tests (ci) on its branch itself.
+name: contributors
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:          # only main's own files are checked out here, never the pull request's
+    types: [closed]
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: contributors
+
+jobs:
+  update:
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: find new contributors
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/contributors.py --repo "${{ github.repository }}"
+      - name: open or update the pull request, and start its tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- CONTRIBUTORS.md; then echo "nobody new"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c contributors-auto
+          git commit -m "Contributors: add new helpers" -- CONTRIBUTORS.md
+          git push --force origin contributors-auto
+          if [ -z "$(gh pr list --head contributors-auto --state open --json number -q '.[].number')" ]; then
+            gh pr create --base main --head contributors-auto --title "Contributors: add new helpers" \
+              --body "Found by the contributors workflow: people who opened an issue or had a pull request merged and aren't listed yet. Check the new lines, then merge."
+          fi
+          gh workflow run ci.yml --ref contributors-auto
