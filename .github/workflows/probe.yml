@@ -48,8 +48,10 @@ jobs:
           got=$(sha256sum "local/dl/${{ matrix.asset }}" | cut -d' ' -f1)
           echo "sha256 $got"
           test "$got" = "${{ matrix.sha256 }}"
+          # the Windows runner's bash sometimes has no unzip (it failed that way twice); 7-Zip is on every Windows runner
           case "${{ matrix.asset }}" in
-            *.zip) unzip -q "local/dl/${{ matrix.asset }}" -d local/llama/release ;;
+            *.zip) if command -v unzip >/dev/null; then unzip -q "local/dl/${{ matrix.asset }}" -d local/llama/release
+                   else 7z x -y -bd -o"local/llama/release" "local/dl/${{ matrix.asset }}" >/dev/null; fi ;;
             *) tar -xzf "local/dl/${{ matrix.asset }}" -C local/llama/release ;;
           esac
           lib=$(find local/llama/release \( -name llama.dll -o -name libllama.so \) | head -n1)
