@@ -67,6 +67,22 @@ def test_the_strengths_offered_fit_the_route():
     assert ".s2 {" in read("web/src/style.css")    # a colour for strength 2 in the bars
 
 
+def test_a_new_model_starts_from_its_own_adapter():
+    js = read("web/src/floor_lora.js")
+    body = js[js.index("function loraRoom("):js.index("function loFor(")]
+    reset = body.index("if (LO.model !== STATE.modelId)")
+    assert 'LO.lora = ""' in body[reset:reset + 160] and "LO.res = null" in body[reset:reset + 160]
+    assert reset < body.index("if (!ads.some(a => a.h.id === LO.lora)) LO.lora = ads[0].h.id;")
+    # loAdapters lists the opened model's own adapters first, so ads[0] is one of them when it has any
+    la = js[js.index("function loAdapters("):js.index("function loraRoom(")]
+    assert la.index("mine && mine.helpers") < la.index("if (m !== mine)")
+    # a run still going when the model or the adapter changes is dropped, not drawn in the new room
+    run = js[js.index("async function loRun("):js.index("function loStatus(")]
+    guard = run.index("if (STATE.modelId !== ask.id || LO.lora !== ask.lora)")
+    assert run.index("res = await pollJob(job)") < guard < run.index("if (res) LO.res = res;")
+    assert "LO.res = await" not in run
+
+
 def test_lora_job_goes_through_a_file(monkeypatch):
     seen = {}
 
