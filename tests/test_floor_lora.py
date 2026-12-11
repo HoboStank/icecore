@@ -54,6 +54,19 @@ def test_cited_lines_say_what_the_room_says():
     assert "probe/icecore-probe.cpp#L2767-L2948" in read("web/src/floors.js")
 
 
+def test_the_strengths_offered_fit_the_route():
+    js = read("web/src/floor_lora.js")
+    sets = re.search(r"const LO_SETS = \{ 1: \[([^\]]*)\], 2: \[([^\]]*)\] \};", js)
+    assert sets, "LO_SETS: the strengths the room offers"
+    offered = [float(x) for g in sets.groups() for x in g.split(",")]
+    assert 0 in offered and max(offered) == 2.0
+    assert "scales: LO_SETS[LO.top]" in js
+    # the route clamps every strength to 0..2 (api.py:353, cited in the comment above LO_SETS), and the probe to 0..4
+    assert "min(float(x), 2.0)" in lines("helper/icecore/api.py", 353, 353) and "api.py:353" in js
+    assert "std::min(4.0, v.n)" in lines(PROBE, 2767, 2948)
+    assert ".s2 {" in read("web/src/style.css")    # a colour for strength 2 in the bars
+
+
 def test_lora_job_goes_through_a_file(monkeypatch):
     seen = {}
 

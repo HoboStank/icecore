@@ -8,14 +8,15 @@
 // The wallpaper itself (which tables, how thin) is read from both files' headers (helper/icecore/diff.py).
 // Self-contained: registerFloor(10, ...) lets the cutaway building open it as a room at #/floor/10.
 
-const LO = { el: null, lora: "", prompt: null, busy: false, err: "", res: null, w: -1 };
+const LO = { el: null, lora: "", prompt: null, top: 1, busy: false, err: "", res: null, w: -1 };
 const LO_SRC = {
   cmd: "probe/icecore-probe.cpp:2767-2948 (cmd_lora: llama_adapter_lora_init, llama_set_adapters_lora per scale, greedy answers, the base answer scored at every scale)",
   run: "helper/icecore/probe.py:241-254 (lora_run: the job goes to the probe in a file)",
   route: "helper/icecore/api.py:349-365 (lora_job, POST /api/lora: placed like a trace, then the adapter's targets from both headers)",
   targets: "helper/icecore/diff.py:63-81 (lora_targets: every lora_a / lora_b pair and the table it papers over)",
 };
-const LO_SCALES = [0, 0.5, 1];
+// the strengths each run asks for: up to full (1), or past it to double (2, the most the route lets through: api.py:353)
+const LO_SETS = { 1: [0, 0.5, 1], 2: [0, 1, 2] };
 const loWord = s => `<span data-nonum="word">${esc(s)}</span>`;
 const loVis = t => !t ? "" : t.piece_hex ? "◦" : esc(t.piece).replace(/\n/g, "↵");
 const loHow = "icecore-probe's lora on this PC (" + LO_SRC.cmd + ")";
@@ -36,7 +37,7 @@ function loraRoom(el) {
   el.classList.add("lo-room");
   const intro = `<h1>The renovation</h1><p class="lead">A fine-tune repaints whole rooms. A <b>LoRA</b> leaves every wall as it
     was and adds a thin layer of <b>wallpaper</b> to some of them: two small tables per wall, multiplied together and added
-    on top while the model runs. Turn the adapter up from nothing to full strength and watch the words change.</p>`;
+    on top while the model runs. Turn the adapter up from nothing to full strength, or past it to double, and watch the words change.</p>`;
   if (!API.online || !STATE.modelId) { el.innerHTML = intro + needsHelper("the renovation") + loNone(); return; }
   const ads = loAdapters();
   if (!ads.length) { el.innerHTML = intro + `<div class="card">${loNone(true)}</div>`; return; }
@@ -46,7 +47,9 @@ function loraRoom(el) {
     <div class="lo-ask card">
       <div class="lo-row"><label for="lo-a" class="lo-lab">adapter</label>
         <select id="lo-a" aria-label="The LoRA adapter">${ads.map(a => `<option value="${esc(a.h.id)}"${a.h.id === LO.lora ? " selected" : ""}>${nm(esc(a.h.file_name || a.h.name || a.h.id))}${a.mine ? "" : a.other ? " (found next to another model)" : " (no model matched)"}</option>`).join("")}</select>
-        <span class="lo-on">on ${mname()}</span></div>
+        <span class="lo-on">on ${mname()}</span>
+        <label for="lo-s" class="lo-lab">strengths</label>
+        <select id="lo-s" aria-label="The strengths to run the adapter at">${[1, 2].map(t => `<option value="${t}"${t === LO.top ? " selected" : ""}>${LO_SETS[t].join(" · ")}${t === 1 ? " (up to full)" : " (past full, to double)"}</option>`).join("")}</select></div>
       <div class="lo-row"><label for="lo-p" class="lo-lab">the words so far</label>
         <input id="lo-p" type="text" value="${esc(LO.prompt)}" aria-label="The words the model carries on from">
         <button class="primary" id="lo-go">Renovate</button></div>
@@ -58,6 +61,7 @@ function loraRoom(el) {
   const sw = $("#lo-switch", el);
   if (sw) sw.onclick = async () => { await openModel(sw.dataset.id); render(); };
   $("#lo-p", el).onchange = e => { LO.prompt = e.target.value; };
+  $("#lo-s", el).onchange = e => { LO.top = +e.target.value; };
   $("#lo-go", el).onclick = loRun;
   loStatus();
   if (LO.res) loDraw();
@@ -82,10 +86,10 @@ function loNone(found) {
 
 async function loRun() {
   if (LO.busy) return;
-  LO.prompt = $("#lo-p", LO.el).value; LO.lora = $("#lo-a", LO.el).value;
+  LO.prompt = $("#lo-p", LO.el).value; LO.lora = $("#lo-a", LO.el).value; LO.top = +$("#lo-s", LO.el).value || 1;
   LO.busy = true; LO.err = ""; LO.w = -1; loStatus();
   try {
-    const job = await API.post("/api/lora", { id: STATE.modelId, lora: LO.lora, prompt: LO.prompt, scales: LO_SCALES, max: 40 });
+    const job = await API.post("/api/lora", { id: STATE.modelId, lora: LO.lora, prompt: LO.prompt, scales: LO_SETS[LO.top], max: 40 });
     LO.res = await pollJob(job);
   } catch (e) { LO.err = e.message; }
   LO.busy = false;
@@ -176,8 +180,8 @@ function loSame(r, base) {
     }).join("")}</div>
     <div class="lo-key" data-nonum="label">${S.map(s => `<span><i class="s${String(s.scale).replace(".", "")}"></i>${s.scale === 0 ? "no adapter" : "strength " + s.scale}</span>`).join("")}</div>
     <div class="lo-pick" id="lo-pick"></div>
-    <p class="lo-small">At full strength the adapter is surer of ${ms(fmt(up), "words whose chance rose by more than half a point at full strength")} of the base model's words and
-      less sure of ${ms(fmt(down), "words whose chance fell by more than half a point at full strength")}. Reading the answer in one pass gives the same chances
+    <p class="lo-small">At ${full.scale === 1 ? "full strength" : "strength " + full.scale} the adapter is surer of ${ms(fmt(up), "words whose chance rose by more than half a point at the top strength")} of the base model's words and
+      less sure of ${ms(fmt(down), "words whose chance fell by more than half a point at the top strength")}. Reading the answer in one pass gives the same chances
       as writing it word by word to within ${ms((gap * 100).toFixed(2) + " points", "the largest difference, at no adapter, between the chance of each word when it was written and when the whole answer was read in one pass")}:
       the same sums, added up in a different order.</p>`;
   for (const b of box.querySelectorAll(".lo-chip")) b.onclick = () => { LO.w = +b.dataset.k; loSame(r, base); };
