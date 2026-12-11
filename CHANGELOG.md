@@ -7,6 +7,11 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Fixed
+- **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
+  (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
+  It now starts from the opened model's own adapter, and clears the answers of the model before.
+
 ### Added
 - **Floor 10, the renovation:** a choice of strengths. Besides no, half and full strength, the room can now run the
   adapter at no, full and double strength, which shows a gentle adapter's pull more clearly.

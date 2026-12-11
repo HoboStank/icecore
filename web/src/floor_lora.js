@@ -8,7 +8,7 @@
 // The wallpaper itself (which tables, how thin) is read from both files' headers (helper/icecore/diff.py).
 // Self-contained: registerFloor(10, ...) lets the cutaway building open it as a room at #/floor/10.
 
-const LO = { el: null, lora: "", prompt: null, top: 1, busy: false, err: "", res: null, w: -1 };
+const LO = { el: null, model: null, lora: "", prompt: null, top: 1, busy: false, err: "", res: null, w: -1 };
 const LO_SRC = {
   cmd: "probe/icecore-probe.cpp:2767-2948 (cmd_lora: llama_adapter_lora_init, llama_set_adapters_lora per scale, greedy answers, the base answer scored at every scale)",
   run: "helper/icecore/probe.py:241-254 (lora_run: the job goes to the probe in a file)",
@@ -41,6 +41,8 @@ function loraRoom(el) {
   if (!API.online || !STATE.modelId) { el.innerHTML = intro + needsHelper("the renovation") + loNone(); return; }
   const ads = loAdapters();
   if (!ads.length) { el.innerHTML = intro + `<div class="card">${loNone(true)}</div>`; return; }
+  // a new model: start from its own adapter (listed first), not the one picked for the model before, and drop the old answers
+  if (LO.model !== STATE.modelId) { LO.model = STATE.modelId; LO.lora = ""; LO.res = null; LO.w = -1; }
   if (!ads.some(a => a.h.id === LO.lora)) LO.lora = ads[0].h.id;
   if (LO.prompt == null) LO.prompt = (typeof BD === "object" && BD.prompt) || "Once upon a time";
   el.innerHTML = intro + `
