@@ -22,6 +22,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
   It now starts from the opened model's own adapter, and clears the answers of the model before. A run still going
   when the model or the adapter changes is dropped, so its answers never show up in the wrong room.
+- **Tests:** on a fresh clone, `test_brand` failed because the pages weren't built yet. It now skips that check until
+  `python tools/build.py` has run, like the other tests that read the built page (#31).
 
 ## [1.2.0] - 2026-12-11
 
