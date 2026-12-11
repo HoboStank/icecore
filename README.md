@@ -5,6 +5,8 @@
 
 # icecore
 
+**Most people think AI needs a data centre and is a black box. icecore runs it on your PC and opens it up.**
+
 See inside an AI model file on your own PC: every layer, every table, down to one neuron's weights. Follow one word
 through the model, see how its numbers are packed, chat with it and watch the card work, and compare your fine-tune with
 the model you started from.
