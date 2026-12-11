@@ -1,6 +1,10 @@
 # Everyone who helps is listed in CONTRIBUTORS.md: when someone opens an issue, and once a week (which also catches
-# merged pull requests), this adds them (tools/contributors.py) and opens a pull request with the new lines. Pull requests made by this workflow don't
-# start other workflows by themselves, so it starts the tests (ci) on its branch itself.
+# merged pull requests), this adds them (tools/contributors.py) and opens a pull request with the new lines.
+#
+# With the repo secret CONTRIBUTORS_TOKEN (a fine-grained token for this repo only: Contents and Pull requests, read
+# and write), the push starts the normal tests and the pull request merges itself once they pass. Without it, the
+# workflow's own token is used: GitHub doesn't let that push start other workflows, so the tests it starts by hand
+# don't count for the pull request, and a person must push to contributors-auto before it can merge.
 name: contributors
 
 on:
@@ -27,13 +31,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
+          token: ${{ secrets.CONTRIBUTORS_TOKEN || github.token }}
       - name: find new contributors
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 tools/contributors.py --repo "${{ github.repository }}"
-      - name: open or update the pull request, and start its tests
+      - name: open or update the pull request
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.CONTRIBUTORS_TOKEN || github.token }}
+          OWN_TOKEN: ${{ secrets.CONTRIBUTORS_TOKEN != '' }}
         run: |
           if git diff --quiet -- CONTRIBUTORS.md; then echo "nobody new"; exit 0; fi
           git config user.name "github-actions[bot]"
@@ -45,4 +51,8 @@ jobs:
             gh pr create --base main --head contributors-auto --title "Contributors: add new helpers" \
               --body "Found by the contributors workflow: people who opened an issue or had a pull request merged and aren't listed yet. Check the new lines, then merge."
           fi
-          gh workflow run ci.yml --ref contributors-auto
+          if [ "$OWN_TOKEN" = "true" ]; then
+            gh pr merge contributors-auto --auto --merge --delete-branch
+          else
+            gh workflow run ci.yml --ref contributors-auto
+          fi
