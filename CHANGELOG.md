@@ -7,11 +7,6 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-### Fixed
-- **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
-  (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
-  It now starts from the opened model's own adapter, and clears the answers of the model before.
-
 ### Added
 - **Floor 10, the renovation:** a choice of strengths. Besides no, half and full strength, the room can now run the
   adapter at no, full and double strength, which shows a gentle adapter's pull more clearly.
@@ -21,6 +16,11 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   word by word by a few points: with quantized tables llama.cpp rounds a batch of words differently than one word at a
   time. On Qwen3 0.6B Q8_0 the gap was 3.60 points; on an F16 copy of the same model, 0.02; on the expert model
   Qwen3 30B A3B Q4_K_M, 17.18.
+
+### Fixed
+- **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
+  (now listed as "found next to another model"), so the next run failed with "llama.cpp could not load the adapter".
+  It now starts from the opened model's own adapter, and clears the answers of the model before.
 
 ## [1.2.0] - 2026-12-11
 
