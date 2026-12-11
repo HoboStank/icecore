@@ -5,6 +5,8 @@
                                                              probe pins point at URL (a local stand-in for the
                                                              GitHub release); the real scripts are not changed
     python tools/make_release.py OUT_DIR --allow-dev         build from a development version anyway (checks only)
+    python tools/make_release.py OUT_DIR --ci-run RUN        pack both probes from the probe workflow's run RUN instead
+                                                             of probe/build (downloads its artifacts with gh)
 
 A real release needs the release version (not .dev) in pyproject.toml and helper/icecore/__init__.py.
 
@@ -16,15 +18,21 @@ What goes in:
                                  THIRD-PARTY-NOTICES.md, README.md: the same files the start script copies from a checkout
   icecore-probe-windows-x64.zip  icecore-probe.exe (from probe/build), LICENSE and THIRD-PARTY-NOTICES.md; it uses llama.cpp's own
                                  libraries from the install folder
-The Linux probe archive is built by CI on Linux; this tool says so when it is missing.
+  icecore-probe-linux-x64.tar.gz icecore-probe (0755), LICENSE and THIRD-PARTY-NOTICES.md: only with --ci-run, as the
+                                 Linux probe is built by CI on Linux
+With --ci-run, before anything is written: the run must be a successful run of the probe workflow, built from a commit
+whose probe source (probe/ and the workflow) is this checkout's; each artifact's own SHA256SUMS must hold, and its
+LICENSE and THIRD-PARTY-NOTICES.md must equal this checkout's (line endings aside). The archives take this checkout's copies.
 """
 import gzip
 import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -76,8 +84,77 @@ def build_app(out_dir):
     return path
 
 
-def build_probe_windows(out_dir):
-    exe = os.path.join(ROOT, "probe", "build", "icecore-probe.exe")
+CI_WINDOWS, CI_LINUX = "icecore-probe-windows-x64", "icecore-probe-linux-x64"   # the probe workflow's artifact names
+CI_REPO = "HoboStank/icecore"
+PROBE_SOURCE = ("probe", ".github/workflows/probe.yml")   # what the probe workflow builds from
+
+
+def _run(cmd):
+    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def fetch_ci_probes(run, dest, repo=CI_REPO):
+    """Download a probe-workflow run's two artifacts into dest, after checking the run built this checkout's probe:
+    an older run's probes would otherwise pass every file check (their sums and notices hold) and ship stale."""
+    r = _run(["gh", "run", "view", str(run), "-R", repo, "--json", "headSha,conclusion,workflowName"])
+    if r.returncode:
+        raise SystemExit(f"gh could not read run {run} of {repo}: {r.stderr.strip()}")
+    info = json.loads(r.stdout)
+    if info.get("workflowName") != "probe" or info.get("conclusion") != "success":
+        raise SystemExit(f"run {run} is a '{info.get('workflowName')}' run that ended '{info.get('conclusion')}': "
+                         "a successful run of the probe workflow is needed")
+    sha = info["headSha"]
+    d = _run(["git", "diff", "--quiet", sha, "--", *PROBE_SOURCE])
+    if d.returncode == 1:
+        raise SystemExit(f"run {run} built the probe from {sha[:7]}, and this checkout's probe source differs from it "
+                         f"(git diff {sha[:7]} -- {' '.join(PROBE_SOURCE)}): use a run of this commit")
+    if d.returncode:
+        raise SystemExit(f"run {run} built {sha[:7]}, which this checkout doesn't have (git fetch first): {d.stderr.strip()}")
+    r = _run(["gh", "run", "download", str(run), "-R", repo, "-n", CI_WINDOWS, "-n", CI_LINUX, "-D", dest])
+    if r.returncode:
+        raise SystemExit(f"gh could not download run {run}'s artifacts: {r.stderr.strip()}")
+    for name in (CI_WINDOWS, CI_LINUX):
+        check_ci_artifact(os.path.join(dest, name))
+    print(f"probe run {run} ({sha[:7]}): same probe source as this checkout, artifacts checked")
+    return sha
+
+
+def check_ci_artifact(d):
+    """An unpacked probe-workflow artifact: its SHA256SUMS holds, and its notices are this checkout's."""
+    if not os.path.isfile(os.path.join(d, "SHA256SUMS")):
+        raise SystemExit(f"{d}: no SHA256SUMS (is this a `gh run download` of the probe workflow?)")
+    with open(os.path.join(d, "SHA256SUMS"), encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            want, name = line.split(None, 1)
+            got = sha256(os.path.join(d, name.strip().lstrip("*")))
+            if got != want:
+                raise SystemExit(f"{d}/{name.strip()}: sha256 {got}, its SHA256SUMS says {want}")
+    for n in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
+        with open(os.path.join(d, n), "rb") as a, open(os.path.join(ROOT, n), "rb") as b:
+            if a.read().replace(b"\r\n", b"\n") != b.read().replace(b"\r\n", b"\n"):
+                raise SystemExit(f"{d}/{n} is not this checkout's {n}: was the run built from another commit?")
+
+
+def build_probe_linux(out_dir, binary):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tf:
+        for name, full, mode in (("icecore-probe", binary, 0o755), ("LICENSE", os.path.join(ROOT, "LICENSE"), 0o644),
+                                 ("THIRD-PARTY-NOTICES.md", os.path.join(ROOT, "THIRD-PARTY-NOTICES.md"), 0o644)):
+            with open(full, "rb") as fh:
+                data = fh.read()
+            ti = tarfile.TarInfo(name)
+            ti.size, ti.mode, ti.mtime = len(data), mode, FIXED
+            tf.addfile(ti, io.BytesIO(data))
+    path = os.path.join(out_dir, CI_LINUX + ".tar.gz")
+    with open(path, "wb") as fh, gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0, compresslevel=9) as gz:
+        gz.write(raw.getvalue())
+    return path
+
+
+def build_probe_windows(out_dir, exe=None):
+    exe = exe or os.path.join(ROOT, "probe", "build", "icecore-probe.exe")
     if not os.path.isfile(exe):
         print("icecore-probe.exe is not built (probe\\build-windows.cmd): no Windows probe archive")
         return None
@@ -146,11 +223,22 @@ def main(argv):
         return 2
     out_dir = os.path.abspath(argv[0])
     os.makedirs(out_dir, exist_ok=True)
+    if "--ci-run" in argv:   # everything is checked before anything is written
+        with tempfile.TemporaryDirectory() as ci:
+            fetch_ci_probes(argv[argv.index("--ci-run") + 1], ci)
+            return _build(out_dir, argv, ci)
+    return _build(out_dir, argv, None)
+
+
+def _build(out_dir, argv, ci):
     built = {"app": build_app(out_dir)}
-    p = build_probe_windows(out_dir)
+    p = build_probe_windows(out_dir, os.path.join(ci, CI_WINDOWS, "icecore-probe.exe") if ci else None)
     if p:
         built["probe-windows"] = p
-    print("icecore-probe-linux-x64.tar.gz is built by CI on Linux (not here)")
+    if ci:
+        built["probe-linux"] = build_probe_linux(out_dir, os.path.join(ci, CI_LINUX, "icecore-probe"))
+    else:
+        print("icecore-probe-linux-x64.tar.gz is built by CI on Linux (not here; --ci-run packs it)")
     sums = {os.path.basename(v): sha256(v) for v in built.values()}
     with open(os.path.join(out_dir, "SHA256SUMS"), "w", encoding="utf-8", newline="\n") as fh:
         for n, s in sorted(sums.items()):
