@@ -3828,8 +3828,7 @@ static void kv_request(llama_model * model, llama_context * ctx, llama_batch & b
     for (auto & S : secs)
         if (!S.pos.empty() && S.pos.back() != pmax)
             throw probe_error(fmt("a section's last position is %d, llama.cpp says the memory ends at %d", S.pos.back(), pmax));
-    const auto rows = kv_rows(B0, parts);
-    write_out(jf->s, std::string((const char *) rows.data(), rows.size()));
+    const auto rows = kv_rows(B0, parts);   // written to the file only once the read and its check have passed (below)
     const double read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
     // The check, three ways, then the memory is put back byte for byte:
@@ -3861,6 +3860,11 @@ static void kv_request(llama_model * model, llama_context * ctx, llama_batch & b
             if (llama_state_seq_set_data(ctx, B.data(), B.size(), 0) != B.size())
                 throw probe_error("llama.cpp did not take the saved bytes back");
         };
+        // from the first extra word on, the memory is changed: if anything below throws, put it back as it was
+        struct put_back_t {
+            std::function<void()> f; bool armed = true;
+            ~put_back_t() { if (armed) { g_kvcap.on = false; try { f(); } catch (...) {} } }
+        } put_back{ [&] { load(B0); } };
         auto same = [](const std::vector<float> & x, const std::vector<float> & y) {
             return x.size() == y.size() && memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0;
         };
@@ -4039,7 +4043,9 @@ static void kv_request(llama_model * model, llama_context * ctx, llama_batch & b
              ", \"reload\": {\"scores_identical\": " + (same(La, Lb) ? "true" : "false") + ", \"max_diff\": " +
              jnum(maxdiff(La, Lb), 9) + "}, \"planted\": " + planted + ", \"planted_layout\": " + layout_plants + ", \"memory_restored\": " + (restored ? "true" : "false") + "}";
         if (!restored) throw probe_error("the memory could not be put back exactly after the check");
+        put_back.armed = false;
     }
+    write_out(jf->s, std::string((const char *) rows.data(), rows.size()));
     const double all_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     emit("{\"event\": \"kv\", \"bytes\": " + std::to_string(n) + ", \"file\": " + json_str(jf->s) + ", \"file_bytes\": " +
          std::to_string(rows.size()) + ", \"layout\": " + json_str(layout) + ", \"pos_min\": " + std::to_string(pmin) +

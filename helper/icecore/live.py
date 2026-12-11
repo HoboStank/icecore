@@ -662,7 +662,10 @@ class Session:
         folder = os.path.join(self.dir, "kv")
         os.makedirs(folder, exist_ok=True)
         rows = os.path.join(folder, "notepad.bin")
-        run = _Run("kv", {"kv": {"file": rows, "check": bool(body.get("check", True))}})
+        fresh = os.path.join(folder, "notepad.new.bin")   # becomes notepad.bin only with its own layout, after a good read
+        if os.path.exists(fresh):
+            os.remove(fresh)
+        run = _Run("kv", {"kv": {"file": fresh, "check": bool(body.get("check", True))}})
         with self.cv:
             if self.phase != "ready":
                 raise LiveError({"off": "Live is off", "loading": "the model is still loading",
@@ -689,8 +692,11 @@ class Session:
             raise LiveError("the engine sent no notepad")
         out = {"kv": ev, "model": dict(self.model or {}), "probe": probe_info, "read_at": _now()}
         out.update(self.kv_words(ev, out["model"].get("path"), out["read_at"]))
-        with open(os.path.join(folder, "notepad.json"), "w", encoding="utf-8") as fh:
+        # the rows and their layout change together: a failed read above leaves the last good pair as it was
+        with open(os.path.join(folder, "notepad.json.new"), "w", encoding="utf-8") as fh:
             json.dump(out, fh, ensure_ascii=False)
+        os.replace(fresh, rows)
+        os.replace(os.path.join(folder, "notepad.json.new"), os.path.join(folder, "notepad.json"))
         return out
 
     def kv_part(self, i, row0=0, nrows=None):

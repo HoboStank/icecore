@@ -65,7 +65,8 @@ def test_kv_passes_the_request_and_keeps_the_layout():
     with tempfile.TemporaryDirectory() as home:
         s = _Fake(home, [ev, {"event": "done", "reason": "kv"}], rows=rows)
         r = s.kv({"check": True})
-        assert s.sent == [{"kv": {"file": os.path.join(home, "data", "live", "kv", "notepad.bin"), "check": True}}]
+        assert s.sent == [{"kv": {"file": os.path.join(home, "data", "live", "kv", "notepad.new.bin"), "check": True}}]
+        assert not os.path.exists(os.path.join(home, "data", "live", "kv", "notepad.new.bin"))
         assert r["kv"] is ev and r["model"]["path"] == "m.gguf" and s.phase == "ready"
         with open(os.path.join(home, "data", "live", "kv", "notepad.json"), encoding="utf-8") as fh:
             assert json.load(fh)["kv"]["parts"] == ev["parts"]
@@ -233,3 +234,29 @@ def test_code_references_on_the_page_sit_in_code():
     assert _bare_code_refs(read("web/src/floor_kv.js")) == []
     # planted: the line as it was before the fix is caught
     assert _bare_code_refs('<p class="dim kv-small">Read with ${esc(KL_SRC.read)}.</p>') == [34]
+
+
+def test_a_failed_read_keeps_the_last_good_notepad():
+    # review of PR 24: the rows of a failed read must never sit next to the layout of an older one
+    rows, ev = _layout()
+    with tempfile.TemporaryDirectory() as home:
+        s = _Fake(home, [ev, {"event": "done", "reason": "kv"}], rows=rows)
+        s.kv({"check": True})
+        bad = _Fake(home, [{"event": "error", "error": "the check failed"}], rows=b"\xff" * 28)
+        with pytest.raises(live.LiveError):
+            bad.kv({"check": True})
+        assert bad.kv_part(0)[0] == rows[:12]
+        with open(os.path.join(home, "data", "live", "kv", "notepad.json"), encoding="utf-8") as fh:
+            assert json.load(fh)["kv"]["parts"] == ev["parts"]
+
+
+def test_probe_puts_the_memory_back_on_every_way_out():
+    # review of PR 24: the check changes the running memory; a throw part-way must not leave it changed,
+    # and the rows file is written only after the read and its check have passed
+    src = read("probe/icecore-probe.cpp")
+    body = src[src.index("static void kv_request(llama_model * model"):]
+    body = body[:body.index("\n}\n") if "\n}\n" in body else len(body)]
+    guard = body.index("} put_back{ [&] { load(B0); } };")
+    assert guard < body.index("const auto La = decode1(true);")
+    assert body.index("put_back.armed = false;") > body.index("if (!restored) throw")
+    assert body.count("write_out(") == 1 and body.index("write_out(") > body.index("put_back.armed = false;")
