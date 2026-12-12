@@ -47,9 +47,10 @@ function isoTop(x, y, w, d) { return `${x},${y} ${x + d},${y - d * 0.5} ${x + w 
 // read: from the model file;  measured: on this machine;  worked: worked out from read/measured numbers (sum shown).
 // num() wraps the shown text in a span carrying its kind and a tooltip with the source or the sum.
 const KIND_LABEL = { read: "Read from the model file", measured: "Measured on this machine", worked: "Worked out" };
-function num(text, kind, how) {
+// label: what it was read from, when not the model file (the tapes read the board's files: "Read from the run's files")
+function num(text, kind, how, label) {
   if (!KIND_LABEL[kind]) throw new Error("unknown number kind " + kind);
-  return `<span class="num k-${kind}" data-kind="${kind}" data-tip="<b>${KIND_LABEL[kind]}</b><br>${esc(how)}">${text}</span>`;
+  return `<span class="num k-${kind}" data-kind="${kind}" data-tip="<b>${esc(label || KIND_LABEL[kind])}</b><br>${esc(how)}">${text}</span>`;
 }
 // shorthands: rd(value, "where in the file"), ms(value, "how it was measured"), wk(value, "the sum")
 const rd = (text, how) => num(text, "read", how);

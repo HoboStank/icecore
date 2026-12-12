@@ -5,6 +5,7 @@ that promise is checked (M7-2): `install()` wraps the socket layer, so no code p
 The log lives in <home>/logs/connections.log (one JSON object per line) and is shown on the Start page.
 """
 import json
+import os
 import socket
 import threading
 import time
@@ -18,11 +19,21 @@ _ORIG_GETADDRINFO = socket.getaddrinfo
 _RECENT = []
 
 
-def _caller():
-    for fr in reversed(traceback.extract_stack()[:-3]):
-        if "netlog.py" not in fr.filename and "socket.py" not in fr.filename:
-            return f"{fr.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{fr.lineno} {fr.name}"
-    return "?"
+_OWN = os.path.dirname(os.path.abspath(__file__))
+
+
+def _where(fr):
+    return f"{fr.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{fr.lineno} {fr.name}"
+
+
+def _caller(stack=None):
+    """The line of icecore's own code that asked for the connection (not urllib's or http.client's, which say nothing)."""
+    frames = [fr for fr in reversed(stack if stack is not None else traceback.extract_stack()[:-3])
+              if "netlog.py" not in fr.filename and "socket.py" not in fr.filename]
+    for fr in frames:
+        if os.path.abspath(fr.filename).startswith(_OWN + os.sep):
+            return _where(fr)
+    return _where(frames[0]) if frames else "?"
 
 
 def record(host, port, why=None):

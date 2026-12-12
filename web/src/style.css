@@ -1079,3 +1079,55 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
 .hl-key { display: flex; gap: 16px; font-size: 11.5px; color: var(--dim); margin: 4px 0 8px; }
 .hl-key i { display: inline-block; width: 14px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 .hl-key .hl-read { background: var(--f6); }
+
+/* ---- floor 9, the tapes (floor_tapes.js): two coding agents, same model, same task ---- */
+.tape-room { display: flex; flex-direction: column; gap: 8px; }
+.tape-room h1 { margin-bottom: 2px; }
+.tape-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.tape-sub { color: var(--dim); font-size: 13.5px; max-width: 1250px; }
+.tape-pick { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.tape-pick .btn { min-width: 34px; }
+.tape-task { font-size: 13px; color: var(--dim); background: rgba(17,36,52,.6); border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tape-task b { color: var(--ink); font-weight: 600; }
+.tape-rows { display: flex; flex-direction: column; gap: 10px; }
+.tape-row.card { margin: 0; padding: 10px 14px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px;
+  border-left: 4px solid var(--lc); height: 296px; overflow: hidden; }
+.tape-left { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tape-rh { font-size: 13px; }
+.tape-rh b { font-size: 16px; color: var(--lc); }
+.tape-svg { width: 100%; height: 170px; display: block; }
+.tape-row.unverified { border-left-color: var(--warn); }
+.tape-row.unverified .tape-svg { height: 140px; }
+.tape-chain { line-height: 1.35; }
+.tape-bar { cursor: pointer; }
+.tape-bar.on rect:first-child { stroke: var(--ink); stroke-width: 1.5; }
+.tape-flagr { fill: none; stroke: var(--warn); stroke-width: 2; }
+.tape-rf { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; color: var(--dim); }
+.tape-res { padding: 3px 10px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
+.tape-res.wait { color: var(--dim); border: 1px dashed var(--line); font-weight: 400; }
+.tape-res.good { background: rgba(95,211,160,.18); color: var(--exp); }
+.tape-res.bad { background: rgba(240,106,130,.18); color: var(--warn); }
+.tape-right { min-width: 0; overflow: hidden; font-size: 13px; display: flex; flex-direction: column; gap: 3px; }
+.tape-ch { font-family: var(--display); font-size: 13px; letter-spacing: .3px; }
+.tape-ch .dim { font-family: inherit; }
+.tape-lbl { font-size: 12px; color: var(--dim); margin-top: 2px; }
+.tape-said { max-height: 3.1em; overflow: hidden; line-height: 1.55; }
+.tape-pre { margin: 0; font: 11.5px/1.45 var(--mono); background: rgba(8,18,26,.75); border: 1px solid var(--faint); border-radius: 6px;
+  padding: 4px 8px; white-space: pre-wrap; word-break: break-all; max-height: 4.6em; overflow: hidden; }
+.tape-pre.back { max-height: 7.4em; }
+.tape-pre.tall { max-height: 15em; }
+.tape-pre.flagged { border-color: var(--warn); }
+.tape-tool { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.tape-tool i, .tape-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.tape-warn { color: var(--warn); font-size: 12px; }
+.tape-dock { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; font-size: 12.5px; }
+.tape-ctl { display: flex; gap: 6px; align-items: center; }
+.tape-pos { margin-left: 6px; min-width: 130px; }
+.tape-legend { display: flex; gap: 12px; color: var(--dim); flex-wrap: wrap; }
+.tape-legend i { margin-right: 4px; vertical-align: -1px; }
+.tape-legend i.tape-flag { background: none; border: 2px solid var(--warn); width: 8px; height: 8px; }
+.tape-src { flex: 1 1 100%; font-size: 12px; }
+.tape-get { max-width: 900px; }
+.tape-spoil { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.tape-spoil summary { cursor: pointer; color: var(--s0); }

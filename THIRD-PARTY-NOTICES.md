@@ -40,3 +40,10 @@ The start scripts download these from their publishers' own release pages, each 
 - llama.cpp (MIT): https://github.com/ggml-org/llama.cpp
 - uv (MIT or Apache-2.0): https://github.com/astral-sh/uv. uv then installs Python and the Python packages listed in
   `uv.lock`, each under its own licence.
+
+## Downloaded when you click for them, not shipped with icecore
+
+- The tapes (floor 9): runs from the Harness Leaderboard's public bucket on Hugging Face
+  (https://huggingface.co/spaces/harness-hub/harness-leaderboard), under the Apache License 2.0 in that bucket's
+  `LICENSE`. icecore ships only the list of runs and each file's size and sha256; the files themselves are downloaded
+  from Hugging Face when you click Download on the page, and shown as they are.
