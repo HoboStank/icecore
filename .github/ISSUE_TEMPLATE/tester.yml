@@ -37,8 +37,8 @@ body:
     id: version
     attributes:
       label: icecore version
-      description: The start window says it on its last line, for example "icecore 1.2.0 is running at ..."
-      placeholder: 1.2.0
+      description: The start window says it on its last line, for example "icecore 1.3.0 is running at ..."
+      placeholder: 1.3.0
   - type: input
     id: build
     attributes:

@@ -15,6 +15,10 @@ The picture is drawn by [`tools/make_roadmap.py`](../../tools/make_roadmap.py). 
 (`#/floor/0` to `#/floor/11`), and the build order below is done. The short table shows today's state; the floor
 details further down are the plan as it was read on 9 Dec, kept as written.
 
+**Update for 1.3.0 (12 Dec 2026):** floor 9 has a second room, the tapes (`#/tapes`): two real coding agents around the
+same open model on the same task, replayed call by call from the Harness Leaderboard's public runs. Floor 10's room can
+turn the adapter past full strength, to double.
+
 ## Three rules
 
 1. **One trace runs through every floor.** One prompt, followed all the way up. Every floor adds its own view of that
@@ -52,7 +56,7 @@ Short form first, then each floor in detail.
 | 6 | KV cache and context | the notepad of everything said so far | shown | floor 6 room (the notepad, and a look inside it) |
 | 7 | Next word and sampling | the dice roll at the end of the line | shown | floor 7 room (the dice tray, `#/dice`) |
 | 8 | Runtime and serving | the shop counter | shown | floor 8 room (the counter), Live speeds |
-| 9 | Apps on top: RAG, tools, agents | helpers who look things up and use tools | shown | floor 9 room (helpers in the shop) |
+| 9 | Apps on top: RAG, tools, agents | helpers who look things up and use tools | shown | floor 9 rooms (helpers in the shop; the tapes, `#/tapes`) |
 | 10 | Changing a model: fine-tune, LoRA | the renovation crew | shown | floor 10 room (the renovation), Your project |
 | 11 | Evals | the building inspector | shown | floor 11 room (the inspector) |
 

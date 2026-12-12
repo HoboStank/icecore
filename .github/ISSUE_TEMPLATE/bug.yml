@@ -41,6 +41,7 @@ body:
         - Live
         - Quiz
         - The dice tray
+        - The tapes
         - Something else
     validations:
       required: true

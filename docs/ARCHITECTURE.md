@@ -64,6 +64,32 @@ def read_machine(llama_dir=None) -> dict  # every value: {"value": v, "kind": "m
                                           # {"value": None, "kind": "not-available", "why": "..."}
 ```
 
+## The JSON API (helper/icecore/api.py)
+Every route the pages use. A model is named by its `id` from `/api/models`. A "job" answers `{job: id}` at once and
+is polled with `GET /api/job?id=`. Live's routes, the notepad's (`/api/live/kv`) and the tapes' (`/api/replay/...`)
+are in their own sections below.
+```
+GET  /api/models[?refresh=1]         the models and helper files found (finder.py), cached until refresh
+POST /api/models/add   {path}        add a file or folder to look in (kept in <home>/data), then scan again
+GET  /api/model?id=                  the file's header: metadata, tensor table, and what kind of file it is (classify.py)
+GET  /api/machine                    the machine, measured (machine.py)
+GET  /api/netlog                     the connections since the helper started: count, how many left this PC, the last 30, the log file (netlog.py)
+GET  /api/about                      the install folder, the llama.cpp folder, Python's version, the system
+GET  /api/rows?id=&t=&rows=a,b       real rows of one table, decoded (at most 16); &column=K[&expert=E]: one column
+GET  /api/block?id=&t=&i=N           one block of a table, byte by byte (How it's stored)
+POST /api/fit          {id}          a job: llama.cpp's fit calculator for this model (fit.py)
+POST /api/trace        {id, prompt, top, chat}   a job: Follow one word (icecore-probe trace)
+POST /api/chat         {id, messages | text}     floor 3: what the model really reads, and the file's own template
+POST /api/tokenize     {id, text | texts, parse_special}   floor 4: the text cut into tokens (at most 8 texts)
+POST /api/eval         {id, id2?, text, questions, max}    a job: floor 11, the inspector, on one or two files
+POST /api/roads        {type, mib}   a job: floor 0, the memory roads timed (no model is loaded)
+POST /api/lora         {id, lora, prompt, scales, max}     a job: floor 10, the base model and the adapter at up to
+                                     4 strengths (0 to 2), and the tables the adapter covers
+POST /api/project/compare  {a, b}    a job: Your project, two files compared table by table (diff.py)
+GET  /api/project/notes              Your project's notes and log; POST {notes?, log?} saves them
+GET  /api/job?id=                    a job's state, progress, result or error
+```
+
 ## Pinned llama.cpp
 Build `b13019` (ggml-org/llama.cpp release). Assets and sha256 come from GitHub's release listing; see pins.json.
 Windows: `llama-b13019-bin-win-cuda-13.5-x64.zip` + `cudart-llama-bin-win-cuda-13.5-x64.zip` (NVIDIA),

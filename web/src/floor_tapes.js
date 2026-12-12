@@ -221,13 +221,12 @@ function tapeInfo() {
       <p>The <a href="https://huggingface.co/spaces/harness-hub/harness-leaderboard" target="_blank" rel="noopener">Harness Leaderboard</a>
         ran twenty harnesses around the same open models on real coding tasks, with the same time limit and the same tests,
         and published every run. These two runs are theirs: icecore only plays them back.</p>
-      <h3>How to read a row</h3>
+      <details class="tape-spoil"><summary>How to read a row</summary>
       <p>Each bar is one call to the model, as tall as the prompt it was sent (the board's meter). The small marks under it are
         the tools the model called, coloured by kind; a red outline means the result looks like a failure. On the right: what
         the model wrote, the tool call, and what came back, as the board recorded them.</p>
-      <h3>Numbers</h3>
       <p class="dim">Numbers from the board's files say so when you hover them (the file and the field). Sums and times this page
-        worked out show the sum. Text from a run is shown as plain text, exactly as recorded.</p>
+        worked out show the sum. Text from a run is shown as plain text, exactly as recorded.</p></details>
       <details class="tape-spoil"><summary>Why did one of them fail? (play it first)</summary>
         <p>Read from the files of all three tries each: both harnesses' model wrote nearly the same server code, and in every
           try it checked that the server answered. The task says to leave the server running for the tests. Pi's shell lets a

@@ -16,7 +16,7 @@ VIEWS.help = function () {
     <div class="card"><h3>Starting it</h3>
       <p><b>Windows:</b> double-click <code>icecore-windows.bat</code>. <b>Linux:</b> open a terminal in its folder and run
       <code>bash icecore-linux.sh</code>.</p>
-      <p>The first run sets up one folder and opens this page. It downloads three things, each checked against its published
+      <p>The first run sets up one folder and opens the building. It downloads three things, each checked against its published
       fingerprint (<code>sha256</code>): <code>uv</code> (which brings its own Python), the icecore helper, and the official llama.cpp
       build for your graphics card (NVIDIA, other cards through Vulkan, or CPU only). Later runs just start it. No admin rights needed.</p></div>
     <div class="card"><h3>"Do you want to run this?"</h3>
@@ -27,11 +27,13 @@ VIEWS.help = function () {
       <p>Everything lives in one folder: <code>%LOCALAPPDATA%\\icecore</code> on Windows, <code>~/.local/share/icecore</code> on Linux.
       Close icecore's window and delete that folder: that's all. Your model files are never moved or changed.</p></div>
     <div class="card"><h3>Nothing leaves your PC</h3>
-      <p>The helper only listens on <code>127.0.0.1</code>, so no other computer can reach it. It never goes online except for the
-      first-run downloads, and it sends no data anywhere: no account, no telemetry. It logs every connection it makes, and the Start
+      <p>The helper only listens on <code>127.0.0.1</code>, so no other computer can reach it. It only goes online for the
+      first-run downloads and when you click Download on the tapes (<span data-nonum="label">floor 9</span>). It sends no data anywhere:
+      no account, no telemetry. It logs every connection it makes, and the Start
       page shows the count.</p></div>`;
   showInfo({ key: "model", title: "icecore in one minute", chip: "start here",
-    plain: `Start it with the script. On Start, pick one of your models (or add a file). Then explore it
+    plain: `Start it with the script. It opens on the building: local AI as twelve floors, each with its own room. On Start,
+      pick one of your models (or add a file). Then explore it
       from the whole model down to one neuron, follow one word through it, see how its numbers are stored, switch Live on and watch it
       work as it writes, and compare your fine-tune with its starting model on Your project.`,
     why: `This version explains <span data-nonum="name">Llama, Qwen 2 / 2.5 / 3 (and the Qwen 3 mixture of experts), Gemma 3, Phi and Qwen4</span>. Any other GGUF opens
