@@ -2,11 +2,17 @@
 import os
 import struct
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+PAGE = os.path.join(ROOT, "web", "dist", "index.html")
+
+
+@pytest.mark.skipif(not os.path.isfile(PAGE), reason="pages not built (python tools/build.py)")
 def test_page_embeds_the_font_and_the_tab_icon():
-    with open(os.path.join(ROOT, "web", "dist", "index.html"), encoding="utf-8") as fh:
+    with open(PAGE, encoding="utf-8") as fh:
         page = fh.read()
     assert 'font-family: "Icecore Facet"' in page and "url(data:font/woff2;base64," in page
     assert 'rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,' in page
