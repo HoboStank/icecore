@@ -3,8 +3,13 @@ with text from other people's runs. Also: no two page files declare the same top
 so a second `function tpDraw` would silently replace the first; the tapes once did, to floor 3's room)."""
 import collections
 import glob
+import json
 import os
 import re
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JS = "web/src/floor_tapes.js"
@@ -53,3 +58,26 @@ def test_no_page_file_redeclares_a_name():
         for m in pat.finditer(read(os.path.relpath(f, ROOT))):
             where[m.group(1) or m.group(2)].append(os.path.basename(f))
     assert {k: v for k, v in where.items() if len(v) > 1} == {}
+
+
+def broken_words(chain):
+    """floor_tapes.js's own tapeBroken() for a run with this chain check; numbers come back as [n]."""
+    code = re.search(r"function tapeBroken.*?\n}\n", read(JS), re.S).group(0)
+    code += "const wk = t => '[' + t + ']', fmt = String;\n"
+    code += "console.log(JSON.stringify(tapeBroken(%s)))" % json.dumps({"chain": chain})
+    return json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not on this machine")
+def test_a_broken_chain_is_said_plainly():
+    # the chain test_replay.py breaks: line 4 changed, so line 5's prev no longer matches (replay.check_chain says at 4)
+    assert broken_words({"ok": False, "at": 4, "lines": 7}) == (
+        "⚠ This run's record failed its check: its hash chain breaks between lines [4] and [5] of [7], so a line was "
+        "changed after it was written. What it shows from the record is unverified.")
+    assert "breaks at line [1] of [7]" in broken_words({"ok": False, "at": 0, "lines": 7})
+    assert broken_words({"ok": True, "at": None, "lines": 7}) == "" and broken_words(None) == ""
+
+
+def test_a_broken_chain_marks_the_row():
+    row = re.search(r"function tapeRow.*?\n}\n", read(JS), re.S).group(0)
+    assert "tapeBroken(r)" in row and '" unverified"' in row and "Unverified:" in row

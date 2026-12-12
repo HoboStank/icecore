@@ -145,21 +145,35 @@ function tapeRow(h, li) {
       <rect x="${x}" y="0" width="${bw}" height="${H}" fill="transparent"/>${ticks}</g>`;
   }).join("");
   const first = r.calls[0] || {}, total = r.calls.reduce((s, k) => s + (k.input || 0), 0);
-  const ts = r.tests_summary;
+  const ts = r.tests_summary, bad = tapeBroken(r);
   const verdict = !done ? `<span class="tape-res wait">the task's tests run when the agent stops</span>`
     : ts ? `<span class="tape-res ${ts.failed ? "bad" : "good"}">${ts.failed ? "✗ failed" : "✓ passed"}: ${rr(fmt(ts.passed) + " of " + fmt(ts.tests), "verifier/ctrf.json: results.summary (passed of tests)")} tests</span>` : "";
-  return `<div class="tape-row card" style="--lc:${TAPE_LC[li]}">
+  return `<div class="tape-row card${bad ? " unverified" : ""}" style="--lc:${TAPE_LC[li]}">
     <div class="tape-left">
       <div class="tape-rh"><b>${nm(esc(r.harness))}</b> ${nm(esc(r.version), "the harness version the board ran")}
         <span class="dim">· before its first word, the model was sent</span> ${rr(fmt(first.input || 0) + " tokens", meter(0))}
         <span class="dim">· the harness's own instructions:</span> ${rr(fmt(r.system.chars) + " characters", "hlb-record.jsonl: the first request's system message")}</div>
+      ${bad ? `<div class="tape-warn tape-chain">${bad}</div>` : ""}
       <svg class="tape-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMinYMid meet">${bars}</svg>
       <div class="tape-rf"><span>${wk(fmt(n), "model calls in agent/hlb-meter.jsonl (its lines with a call number)")} calls,
         ${wk(fmtBig(total), "the input tokens of every call added up: " + r.calls.map(k => fmt(k.input || 0)).join(" + "))} tokens read in all,
         ${wk(Math.round((r.calls[n - 1] || {}).t || 0) + " s", "the last call's time from the meter, from the first call (ts)")} from first to last call</span>${verdict}</div>
     </div>
-    <div class="tape-right">${c ? tapeCall(r, c, at) : tapeBefore(r)}</div>
+    <div class="tape-right">${bad ? `<div class="tape-warn">Unverified: everything below comes from this run's record, which failed its check.</div>` : ""}${c ? tapeCall(r, c, at) : tapeBefore(r)}</div>
   </div>`;
+}
+
+// The board's record is hash-chained (replay.check_chain). If the chain breaks, a line was changed after it was
+// written: the row says where, and what it shows from the record (what the model wrote, its tool calls, what came back,
+// the message counts) is marked unverified. The bars (the meter) and the verdict (the tests) are other files.
+function tapeBroken(r) {
+  const ch = r.chain;
+  if (!ch || ch.ok) return "";
+  const how = "icecore's check of hlb-record.jsonl: each line's prev must be the first 16 hex of the sha256 of the line before, and its seq must count up";
+  const where = ch.at > 0
+    ? `breaks between lines ${wk(fmt(ch.at), how)} and ${wk(fmt(ch.at + 1), how)}`
+    : `breaks at line ${wk(fmt(1), how)}`;
+  return `⚠ This run's record failed its check: its hash chain ${where} of ${wk(fmt(ch.lines), "the lines in hlb-record.jsonl, counted")}, so a line was changed after it was written. What it shows from the record is unverified.`;
 }
 
 function tapeBefore(r) {
