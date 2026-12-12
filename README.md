@@ -24,9 +24,9 @@ is shown, and the parts icecore can't explain yet say so.
 *The 6 minute tutorial: setting it up from scratch and every page (mp4, 40 MB: click to download it). The voice is
 a clone of mine, made locally on my PC. It still needs a touch-up, so bear with me; the captions are correct.*
 
-> Status: version 1.2.0, with the building: a new home screen and a room for every one of its twelve floors, and a
-> notepad you can look inside. Windows and Linux. Mac comes later. Only a few PCs have tried icecore so far, so see
-> "Tested so far" below, and please tell us how it goes on yours.
+> Status: version 1.3.0, with the building: a home screen and a room for every one of its twelve floors, and now the
+> tapes, two real coding agents around the same open model, replayed call by call. Windows and Linux. Mac comes later.
+> Only a few PCs have tried icecore so far, so see "Tested so far" below, and please tell us how it goes on yours.
 
 ## Start it
 

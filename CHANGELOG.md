@@ -7,7 +7,13 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+## [1.3.0] - not released yet
+
+The tapes: two real coding agents around the same open model, replayed call by call. And the renovation turned up past
+full strength.
+
 ### Added
+
 - **Floor 10, the renovation:** a choice of strengths. Besides no, half and full strength, the room can now run the
   adapter at no, full and double strength, which shows a gentle adapter's pull more clearly.
 - **Floor 9, the tapes (`#/tapes`):** two real coding agents, Pi and Mistral Vibe, around the same open model
@@ -17,12 +23,16 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   when you click, pinned by sha256.
 
 ### Changed
+
 - **Floor 10, the renovation:** the line on reading the answer in one pass now says why it can differ from writing it
   word by word by a few points: with quantized tables llama.cpp rounds a batch of words differently than one word at a
   time. On Qwen3 0.6B Q8_0 the gap was 3.60 points; on an F16 copy of the same model, 0.02; on the expert model
   Qwen3 30B A3B Q4_K_M, 17.18.
+- **README:** opens with one line on what icecore is for: most people think AI needs a data centre and is a black box;
+  icecore runs it on your PC and opens it up.
 
 ### Fixed
+
 - **The connection log** named a line of Python's own web library as the reason for a download
   (`client.py:1003 connect`). It now names the line of icecore's code that asked for it.
 - **Floor 10, the renovation:** after opening another model, the room kept the adapter picked for the model before
