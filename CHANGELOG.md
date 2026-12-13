@@ -7,6 +7,13 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Fixed
+- **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
+  Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each
+  number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
+- **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
+  driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
+
 ## [1.3.0] - 2026-12-12
 
 The tapes: two real coding agents around the same open model, replayed call by call. And the renovation turned up past
