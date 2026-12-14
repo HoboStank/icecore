@@ -175,7 +175,7 @@ class Session:
                 args, fit_used = plan(self.home, lib, model_path, CTX)
             args = dict(args)
             args.setdefault("-c", str(CTX))
-            cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib]
+            cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib] + probe_mod.load_mode_args()
             for k, v in args.items():
                 cmd += [k, str(v)]
             env = dict(os.environ)

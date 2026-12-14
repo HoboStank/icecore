@@ -94,6 +94,16 @@ fit calculator plans it, for Live and for Follow one word. That was tested on on
 Qwen3 30B A3B (a 14.7 GB file): about 10 tokens a second with Live off, and 8 to 9 with Live on. It also worked with an
 18.6 GB file on the RTX 5090 told to use only about 7 GB.
 
+If a big model never finishes loading, or your PC runs short of memory while it loads, try loading it without memory
+mapping. Normally llama.cpp maps the model file and the system reads its pieces in as they are needed. With
+`ICECORE_NO_MMAP=1` it reads the whole file into memory once instead. That helped a tester load a 35B model on a 24 GB
+card on Windows (issue #23), together with a bigger page file. Set it before you start icecore:
+
+- Windows (Command Prompt): `set ICECORE_NO_MMAP=1`, then `icecore-windows.bat`
+- Linux: `ICECORE_NO_MMAP=1 bash icecore-linux.sh`
+
+It applies to everything that loads a model: Live, Follow one word, chat and the floors that run one.
+
 Known limit: with several cards, the fit calculator can spread a model over them. icecore can't follow such a plan yet. It
 then tells you how to use one card.
 

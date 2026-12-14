@@ -75,7 +75,7 @@ def run(args, home=None, llama_dir=None, timeout=1800):
     except RuntimeError as e:
         raise ProbeError(str(e)) from None
     env = dict(os.environ)
-    cmd = [exe] + [str(a) for a in args]
+    cmd = [exe] + [str(a) for a in args] + (load_mode_args() if args and args[0] in LOADS_WEIGHTS else [])
     if lib:
         # Windows finds DLLs on PATH, Linux on LD_LIBRARY_PATH; --llama-dir tells ggml where the backends are
         env["PATH"] = lib + os.pathsep + env.get("PATH", "")
@@ -252,3 +252,14 @@ def lora_run(model, job, home=None, ngl=99, ctx=4096, n_cpu_moe=0, override_tens
         with open(path, "w", encoding="utf-8") as f:
             json.dump(job, f, ensure_ascii=False)
         return run(args + ["--file", path], home=home, timeout=timeout)
+
+
+# How a model's weights are loaded (#23). Mapping the file lets the system page it in as it is read; with a model near
+# the size of RAM plus the card, that paging can stall the load (Windows, a 22 GB file). ICECORE_NO_MMAP=1 reads the
+# file into memory once instead. tokenize and weights only read the file, so an older probe still runs them.
+LOADS_WEIGHTS = ("trace", "live", "eval", "lora")
+
+
+def load_mode_args():
+    """llama.cpp's --load-mode for a program that loads a model's weights (the probe and llama-server take the same)."""
+    return ["--load-mode", "none"] if os.environ.get("ICECORE_NO_MMAP") == "1" else []

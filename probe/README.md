@@ -118,6 +118,15 @@ tokens shown; a piece that is not whole UTF-8 (part of a character) also gets `p
   tables the plan names that ended up somewhere else. `layer_tensors` counts the tables that belong to a layer: 0 in
   normal memory means every layer is on the card (llama.cpp always keeps the word table in normal memory).
 
+### Reading the file instead of mapping it: `--load-mode MODE` (`trace`, `live`, `eval`, `lora`)
+- llama.cpp's own option, with its names: `auto` (the default: map the file, unless a device can't), `none` (read the file
+  into memory), `mmap`, `mlock`, `mmap+mlock`, `dio`. Any other name is a plain error: llama.cpp's own reader would stop
+  the program.
+- `settings.load_mode` in the answer (and in `live`'s `ready` event) says which was asked for. With `none`, `weights_on`
+  shows `CPU` where a mapped load shows `CPU_Mapped`.
+- The helper adds `--load-mode none` to these commands, and to llama-server, when `ICECORE_NO_MMAP=1` is set (#23).
+  Probes before it don't know the option.
+
 ### `devices`
 Every device llama.cpp finds: `{"name", "description", "type", "memory_free_bytes", "memory_total_bytes", "bus_id"}`.
 `bus_id` is the card's PCI bus id from llama.cpp's device properties, like `0000:01:00.0`, or `null`. At b13019 the CUDA
