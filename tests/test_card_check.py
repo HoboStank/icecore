@@ -56,6 +56,7 @@ dir=$(dirname "$(readlink -f "$0")"); how=${STUB_CHECK:-pass}
 case "$(basename "$0")" in
   uv) case " $* " in *" icecore.shortcut "*) printf '%s\n' "$@" >"$STUB_COUNT.shortcut" ;; *" icecore "*) echo "HELPER STARTED" ;; esac; exit 0 ;;
   llama-server) cat "$dir/devices.txt"; exit 0 ;;
+  nvidia-smi) [ -z "$STUB_SMI" ] || printf '%s\n' "$STUB_SMI"; exit 0 ;;
   icecore-probe) ;;
   *) exit 0 ;;
 esac
@@ -186,6 +187,20 @@ def test_a_cuda_build_that_cannot_compute_gives_way_to_vulkan(ic, how, why):
     assert "egmentation" not in out and "icecore-linux.sh: line" not in out, "a crash is told in our words only"
     ic.start("fail")
     assert ic.build() == "vulkan" and ic.tests_run() == 1
+
+
+@pytest.mark.skipif(WINDOWS, reason="the start file for Windows doesn't give this hint yet")
+def test_a_driver_too_old_for_the_build_says_which_driver_would_do(ic):
+    smi = "| NVIDIA-SMI 595.104.02     Driver Version: 595.104.02     CUDA Version: 13.2     |"
+    out = ic.start("fail", STUB_SMI=smi)
+    assert ic.build() == "vulkan", out
+    need = ic.pins["llama.cpp"][SYSTEM]["cuda"]["name"].split("-cuda-")[1].split("-")[0]
+    assert f"Your NVIDIA driver goes up to CUDA 13.2, and this build is made with CUDA {need}." in out, out
+    assert f"nvidia-smi shows CUDA Version {need} or higher" in out, out
+    out = ic.start("fail", STUB_SMI=smi, ICECORE_BACKEND="cuda")       # asked for CUDA: the same hint
+    assert "Your NVIDIA driver goes up to CUDA 13.2" in out, out
+    ic2 = ic.start("crash", STUB_SMI=smi, ICECORE_BACKEND="")          # another reason: no hint
+    assert "Your NVIDIA driver goes up to" not in ic2, ic2
 
 
 @pytest.mark.skipif(WINDOWS, reason="on Windows only the probe's own watchdog can end a hung test (tested below)")

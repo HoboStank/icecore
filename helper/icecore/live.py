@@ -62,20 +62,20 @@ class NoPlan(LiveError):
         self.card = card
 
 
-def _stop_on_several_cards(argv):
-    """A plan that spreads the model over several cards: say so, and how to give icecore one card."""
+def _stop_on_several_cards(argv, devices=()):
+    """A plan that spreads the model over several cards: say so, and how to give icecore one card (by name: #30)."""
     for i, a in enumerate(argv):
         if a in _SEVERAL_CARDS:
             raise LiveError("llama.cpp's fit calculator spread this model over several graphics cards (%s), and icecore "
                             "can't follow such a plan yet. Let it use one card: close icecore, set CUDA_VISIBLE_DEVICES=0 "
-                            "(NVIDIA build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. 0 is the first "
-                            "card, 1 the second. What doesn't fit on that card then stays in normal memory."
-                            % " ".join(argv[i:i + 2]))
+                            "(NVIDIA build) or GGML_VK_VISIBLE_DEVICES=0 (Vulkan build), and start it again. %s. What "
+                            "doesn't fit on that card then stays in normal memory." % (" ".join(argv[i:i + 2]),
+                            _which_number(devices) or "0 is the first card, 1 the second"))
 
 
-def settings_from_fit(argv):
-    """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments)."""
-    _stop_on_several_cards(argv)
+def settings_from_fit(argv, devices=()):
+    """The probe's arguments from llama.cpp's fit calculator's choice (llama-server arguments, its device lines)."""
+    _stop_on_several_cards(argv, devices)
     out, i, unknown = {}, 0, []
     while i < len(argv):
         a = argv[i]
@@ -106,7 +106,7 @@ def plan(home, lib, model_path, ctx):
         raise NoPlan("llama.cpp's fit calculator found no settings that fit on this PC right now%s. Close other programs "
                      "that use the graphics card, or try a smaller file of this model." % (" (%s)" % said if said else ""),
                      card=bool(f.get("devices")))
-    args = settings_from_fit(f["argv"])
+    args = settings_from_fit(f["argv"], f.get("devices"))
     if "-ot" in args and not probe_mod.knows_plans(home, lib):
         raise LiveError("this model is bigger than the free memory of the graphics card, and this icecore-probe is older than "
                         "this icecore: it can't split a model yet. Close icecore and start it again with its start file, "
@@ -786,3 +786,16 @@ def _answer_words(a):
         else:
             out[e["pos"]] = [piece, "tpl" if _tag(piece) else "ans"]
     return out
+
+
+# At the end of the file, so the lines the pages cite above stay where they are.
+# llama.cpp's "using device" line: Vulkan1 (NVIDIA GeForce RTX 2070) (0000:01:00.0) - 8021 MiB free
+def _which_number(devices):
+    """'On this PC 0 is Intel(R) UHD Graphics (CML GT2), 1 is NVIDIA GeForce RTX 2070' from the fit calculator's device
+    lines, or "" with fewer than two. On a laptop 0 is often the chip in the processor, so a number alone can mislead."""
+    import re
+    seen = {}
+    for m in (re.match(r"^\D*(?P<n>\d+) \((?P<card>.+)\) \([^()]*\) - \d+ MiB free", d) for d in devices or []):
+        if m and m["n"] not in seen:
+            seen[m["n"]] = m["card"]
+    return "On this PC " + ", ".join("%s is %s" % kv for kv in seen.items()) if len(seen) > 1 else ""

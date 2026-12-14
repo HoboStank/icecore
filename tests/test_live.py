@@ -71,6 +71,20 @@ def test_settings_live_cannot_use_say_what_to_do():
         live.settings_from_fit(["-c", "8192", "--new-thing", "3"])
 
 
+def test_several_cards_says_which_number_is_which_card():
+    """A laptop: Vulkan lists the chip in the processor first, so "0 is the first card" would pick it (#30)."""
+    devices = ["Vulkan0 (Intel(R) UHD Graphics (CML GT2)) (0000:00:02.0) - 7982 MiB free",
+               "Vulkan1 (NVIDIA GeForce RTX 2070) (0000:01:00.0) - 8021 MiB free",
+               "Vulkan0 (Intel(R) UHD Graphics (CML GT2)) (0000:00:02.0) - 7982 MiB free"]   # again for the next plan
+    with pytest.raises(live.LiveError) as e:
+        live.settings_from_fit(["-c", "8192", "-ts", "20,29"], devices)
+    said = str(e.value)
+    assert "On this PC 0 is Intel(R) UHD Graphics (CML GT2), 1 is NVIDIA GeForce RTX 2070. What" in said, said
+    assert "0 is the first card" not in said
+    with pytest.raises(live.LiveError, match="0 is the first card, 1 the second"):     # no names: as before
+        live.settings_from_fit(["-c", "8192", "-ts", "20,29"], devices[:1])
+
+
 def test_answer_ids_cannot_reach_outside_the_live_folder(tmp_path):
     s = live.Session(str(tmp_path))
     for bad in (None, "", "../x", "..\\x", "a/b", "C:x", "ä", "a b"):

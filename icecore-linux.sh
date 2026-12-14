@@ -232,6 +232,16 @@ check_card() {  # 0 = the CUDA build computes on the card; 1 = it can't; 2 = the
     return 1
 }
 
+driver_hint() {  # the card test says the driver is too old for this build: say which driver would do (#30)
+    case "$WHY" in *"driver is too old"*) ;; *) return 0 ;; esac
+    local have need
+    have=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9][0-9.]*\).*/\1/p' | head -n 1)
+    need=$(printf '%s' "$PIN_CUDA_NAME" | sed -n 's/.*-cuda-\([0-9][0-9.]*\)-.*/\1/p')
+    [ -n "$have" ] && [ -n "$need" ] || return 0
+    say "  Your NVIDIA driver goes up to CUDA $have, and this build is made with CUDA $need. With a driver whose"
+    say "  nvidia-smi shows CUDA Version $need or higher, the CUDA build can work here."
+}
+
 check_cuda() {  # 0 = use the CUDA build; 1 = it can't compute on the card, so use another one
     check_card
     case $? in
@@ -242,9 +252,11 @@ check_cuda() {  # 0 = use the CUDA build; 1 = it can't compute on the card, so u
     if [ "$ASKED" = "cuda" ]; then
         say "  Warning: the CUDA build can't compute on your card ($WHY), so models won't run on it."
         say "  It stays because you asked for it (ICECORE_BACKEND=cuda). To switch, start icecore with ICECORE_BACKEND=vulkan."
+        driver_hint
         return 0
     fi
     say "  The CUDA build sees your card but can't compute on it ($WHY), so trying the Vulkan build."
+    driver_hint
     return 1
 }
 
