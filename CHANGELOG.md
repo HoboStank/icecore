@@ -28,6 +28,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   now says so and why (like "could not start: error while loading shared libraries: libgomp.so.1"). Before, it said that
   no settings fit and to close other programs. That advice now shows only when the model really doesn't fit (#46).
 
+### Changed
+- **README:** the tested list has the 1.3.0 speeds on an 8 GB Quadro RTX 4000 (#3, measured by RayJoeMan), and says that
+  older NVIDIA cards the CUDA build can't run on move to Vulkan by themselves (#4, #30, #42).
+
 ## [1.3.0] - 2026-12-12
 
 The tapes: two real coding agents around the same open model, replayed call by call. And the renovation turned up past
