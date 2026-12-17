@@ -36,6 +36,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if git diff --quiet -- CONTRIBUTORS.md; then echo "nobody new"; exit 0; fi
+          # a person's commit on the open pull request (a rewritten line) is kept: newcomers wait until it is merged
+          authors=$(gh pr list --head contributors-auto --state open --limit 1 --json commits -q '.[].commits[].authors[].email')
+          if [ -n "$authors" ] && printf '%s\n' "$authors" | grep -qvFx "41898282+github-actions[bot]@users.noreply.github.com"; then
+            echo "the open pull request was edited by hand: left as it is"; exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c contributors-auto
