@@ -8,6 +8,16 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
 ### Added
+- **Floor 2, the shelf:** icecore-engine's expert cache, watched while it writes. The room has a second view, "The shelf,
+  live": it opens the model with icecore-engine (you say where it is, and how many experts of each layer the card keeps)
+  and draws which expert sits in each slot, how long ago it was used, the ones that just arrived from RAM, and the one
+  that leaves next unless the next word uses it. Click a slot and the engine's rule is worked through with its numbers.
+  The slots and the counters are the engine's own, from its new `GET /moe-cache`. No icecore-engine release has that
+  yet (0.1.0 to 0.1.2 don't): it needs a build of its `icecore` branch for now, and the room says so before it loads
+  anything. The shelf closes by itself 10 minutes after you leave the room.
+- **Start page, in a container (Docker):** when a container may use less than the whole PC, the Start page now shows its
+  RAM limit, what is free within it, and its core limit, next to the PC's own numbers (#48). "Fits?" doesn't count
+  with that limit yet.
 - **Loading without memory mapping:** set `ICECORE_NO_MMAP=1` before starting icecore and every model is read into
   memory once instead of being mapped from its file: in Live, Follow one word, chat and the floors that run a model. A
   tester's 35B model on a 24 GB card didn't finish loading on Windows until mapping was off (#23, reported by
@@ -15,16 +25,29 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   icecore-probe from before this, icecore says so and what to do about it.
 
 ### Fixed
+- **Models stop with the helper:** closing the helper's window could leave the llama-server it had started running, with
+  the model still in memory. On Windows it now ends with the helper, however that ends.
+- **Floor 2, small screens:** the table map fits a 1366x768 screen without its lower edge cut off.
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
-- **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
+- **Start file:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
+  It reads both the older `CUDA Version` and the newer `CUDA UMD Version` in `nvidia-smi`, and says nothing when the
+  driver's number is missing, unclear or already high enough.
+- **Start file, Linux:** on a Linux without the OpenMP library (`libgomp1` on Debian and Ubuntu) no llama.cpp build can
+  start. The script took that for "no card", blamed the driver and called a CPU build ready that could not start. It now
+  starts each build once, names the missing library, shows the line to type, and stops. After you install it, the next
+  start goes on without a second download. A CPU build that an older script chose this way is chosen again (#45).
 - **Small screens:** the dice tray, Start here and the tapes fit a 1366x768 laptop again without scrolling, also with
   the wider fonts many Linux systems have. The tapes were too tall on Windows too, once a tape was downloaded (#47).
 - **Live and "Fits?":** when llama.cpp's fit calculator can't start, crashes or can't read the model file, the message
   now says so and why (like "could not start: error while loading shared libraries: libgomp.so.1"). Before, it said that
   no settings fit and to close other programs. That advice now shows only when the model really doesn't fit (#46).
+
+### Changed
+- **README:** the tested list has the 1.3.0 speeds on an 8 GB Quadro RTX 4000 (#3, measured by RayJoeMan), and says that
+  older NVIDIA cards the CUDA build can't run on move to Vulkan by themselves (#4, #30, #42).
 
 ## [1.3.0] - 2026-12-12
 

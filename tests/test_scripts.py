@@ -52,7 +52,8 @@ def test_linux_script_parses():
 def test_scripts_use_no_powershell_and_no_admin():
     bat = open(BAT, encoding="utf-8").read().lower()
     assert "powershell" not in bat and "runas" not in bat
-    assert "sudo " not in open(SH, encoding="utf-8").read().replace("sudo apt install curl", "")
+    sh = open(SH, encoding="utf-8").read().replace("sudo apt install curl", "")
+    assert "sudo " not in sh.replace('root="sudo "', ""), "it may say what to type, never run it"
 
 
 def _sample(tmp_path, name="sample file.bin"):

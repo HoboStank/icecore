@@ -2,6 +2,7 @@
 
 One server at a time. Speeds come from the server's own per-reply timings; nothing here estimates anything.
 """
+import atexit
 import json
 import os
 import secrets
@@ -68,6 +69,7 @@ def start(llama_dir, model_path, args, log_dir, wait=600):
     key = secrets.token_hex(24)
     env = dict(os.environ, LLAMA_API_KEY=key)
     proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=llama_dir, creationflags=flags, env=env)
+    _tie(proc)
     global _srv
     with _lock:
         _srv = {"proc": proc, "port": port, "model": model_path, "args": list(args), "log": log,
@@ -100,7 +102,27 @@ def stop():
             s["proc"].wait(15)
         except subprocess.TimeoutExpired:
             s["proc"].kill()
+            s["proc"].wait(15)   # its memory is free only once it is gone
     return {"running": False}
+
+
+atexit.register(stop)
+
+
+def stream(path, body, timeout=600):
+    """Forward one streaming request to the running llama-server: yields each server-sent event's JSON."""
+    with _lock:
+        s = _srv
+    if not s or not s.get("ready"):
+        raise RuntimeError("no model is loaded")
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(f"http://127.0.0.1:{s['port']}{path}", data=data,
+                                 headers={"Authorization": "Bearer " + s["key"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
+                yield json.loads(line[5:].strip())
 
 
 def call(path, body=None, timeout=600):
@@ -115,3 +137,41 @@ def call(path, body=None, timeout=600):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8")
     return json.loads(raw) if raw.strip().startswith(("{", "[")) else raw
+
+
+_job = None                 # Windows: the job that holds the servers; it ends with the helper
+
+
+def _tie(proc):
+    """Windows: the server stops when the helper does, however that ends. Closing the helper's window ends Python without
+    its exit handlers, and llama-server has no window of its own, so it would keep the model in memory. A job with
+    "kill on close" is closed by Windows itself when the helper's process is gone."""
+    global _job
+    if sys.platform != "win32":
+        return False        # a closed terminal reaches the server too, and __main__ turns a stop signal into a clean exit
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("Basic", Basic), ("IoInfo", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateJobObjectW.restype = wintypes.HANDLE
+    k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    if _job is None:
+        job, info = k.CreateJobObjectW(None, None), Extended()
+        info.Basic.LimitFlags = 0x2000                      # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # 9: extended limits
+            return False
+        _job = job
+    return bool(k.AssignProcessToJobObject(_job, int(proc._handle)))

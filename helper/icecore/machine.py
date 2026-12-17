@@ -1,6 +1,6 @@
 """Read this machine: OS, CPU, RAM, free disk, graphics cards. Standard library only.
 
-Every value is {"value": v, "kind": "measured", "how": "..."} (with "unit" where it has one), or
+Every value is {"value": v, "kind": "measured" or "worked", "how": "..."} (with "unit" where it has one), or
 {"value": None, "kind": "not-available", "why": "..."} when this machine does not report it. Nothing is guessed.
 
 Graphics cards and their total / free memory come from llama.cpp's own `llama-server --list-devices`; busy %,
@@ -430,9 +430,65 @@ def read_machine(llama_dir=None):
     gpus, note = read_gpus(llama_dir)
     out = {"when": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
            "os": read_os(), "cpu": read_cpu(), "ram": read_ram(), "disk": read_disk(), "gpus": gpus}
+    add_container_limits(out["cpu"], out["ram"])
     if note:
         out["gpus_note"] = note
     return out
+
+
+# ---- limits of a container (Docker and the like) ---------------------------------------------------------------
+
+CGROUP = "/sys/fs/cgroup"     # in a container this is the container's own group (cgroup v2)
+
+
+def worked(value, how, unit=None):
+    return {**measured(value, how, unit), "kind": "worked"}
+
+
+def _cgroup(name, folder):
+    """The words in one cgroup file, or [] when it isn't there. On a PC outside a container the top group has no
+    memory.max and no cpu.max, so nothing is found and nothing is shown."""
+    try:
+        with open(os.path.join(folder, name), encoding="ascii") as fh:
+            return fh.read().split()
+    except (OSError, ValueError):
+        return []
+
+
+def add_container_limits(cpu, ram, folder=None):
+    """Add what this container may use to read_cpu()'s and read_ram()'s answers, when it is less than the whole PC.
+
+    /proc/meminfo and os.cpu_count() show the whole PC, also inside a container. No limit ("max"), no file, or a limit
+    at or above what the PC has: nothing is added. Only cgroup v2 is read."""
+    if folder is None:
+        if not sys.platform.startswith("linux"):
+            return
+        folder = CGROUP
+    total, free, cores = ram["total_bytes"]["value"], ram["free_bytes"]["value"], cpu["logical_cores"]["value"]
+    try:
+        quota, period = map(int, _cgroup("cpu.max", folder))
+        if cores and 0 < quota < cores * period:
+            cpu["container_cores"] = worked(round(quota / period, 3), f"{CGROUP}/cpu.max: {quota} / {period} (processor "
+                                            "time per period, in microseconds), as a number of logical cores", "cores")
+    except ValueError:        # "max", no such file, or not two numbers
+        pass
+    try:
+        limit, = map(int, _cgroup("memory.max", folder))
+    except ValueError:
+        return
+    if not total or not 0 < limit < total:
+        return
+    ram["container_limit_bytes"] = measured(limit, f"{CGROUP}/memory.max", "bytes")
+    try:
+        used, = map(int, _cgroup("memory.current", folder))
+        words = _cgroup("memory.stat", folder)
+        cache = int(dict(zip(words[::2], words[1::2]))["inactive_file"])
+    except (ValueError, KeyError):
+        return
+    left = max(0, limit - used + cache)
+    ram["container_free_bytes"] = worked(left if free is None else min(left, free), f"the smaller of the PC's free memory "
+                                         f"and {CGROUP}/memory.max - memory.current + inactive_file in memory.stat: "
+                                         f"{limit} - {used} + {cache} (file cache Linux can drop)", "bytes")
 
 
 if __name__ == "__main__":
