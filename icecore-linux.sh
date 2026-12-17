@@ -36,11 +36,11 @@ PIN_CPU_NAME='llama-b13019-bin-ubuntu-x64.tar.gz'
 PIN_CPU_URL='https://github.com/ggml-org/llama.cpp/releases/download/b13019/llama-b13019-bin-ubuntu-x64.tar.gz'
 PIN_CPU_SHA='f9f088c9ec75e5a6efbd601edaabba8007d047ceba416d02200c9d02c5812c16'
 PIN_APP_NAME='icecore-app.tar.gz'
-PIN_APP_URL=''
-PIN_APP_SHA=''
+PIN_APP_URL='https://github.com/HoboStank/icecore/releases/download/v1.4.0/icecore-app.tar.gz'
+PIN_APP_SHA='bf6fd129e72f3111e7ddf30dceaa0f4eda886c7b635366a48eb952bacbaefa52'
 PIN_PROBE_NAME='icecore-probe-linux-x64.tar.gz'
-PIN_PROBE_URL=''
-PIN_PROBE_SHA=''
+PIN_PROBE_URL='https://github.com/HoboStank/icecore/releases/download/v1.4.0/icecore-probe-linux-x64.tar.gz'
+PIN_PROBE_SHA='644aae1daf4a6f8d3c465ca702e66b757e6e4903fae0819e4e6e691e9f4aec7b'
 # --- end pins ---
 
 BAD_SHA=0000000000000000000000000000000000000000000000000000000000000000

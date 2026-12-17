@@ -7,7 +7,7 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
-## [1.4.0] - not released yet
+## [1.4.0] - 2026-12-17
 
 Mostly fixes from testers: a start script that names what is missing, loading without memory mapping, and messages that
 say what really went wrong. And floor 2 can show icecore-engine's expert cache while it writes.
