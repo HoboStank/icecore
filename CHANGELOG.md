@@ -19,7 +19,8 @@ say what really went wrong. And floor 2 can show icecore-engine's expert cache w
   that leaves next unless the next word uses it. Click a slot and the engine's rule is worked through with its numbers.
   The slots and the counters are the engine's own, from its new `GET /moe-cache`. No icecore-engine release has that
   yet (0.1.0 to 0.1.2 don't): it needs a build of its `icecore` branch for now, and the room says so before it loads
-  anything. The shelf closes by itself 10 minutes after you leave the room.
+  anything. The shelf closes by itself 10 minutes after you leave the room, and on Windows its engine also ends when
+  icecore's window is closed.
 - **Start page, in a container (Docker):** when a container may use less than the whole PC, the Start page now shows its
   RAM limit, what is free within it, and its core limit, next to the PC's own numbers (#48). "Fits?" doesn't count
   with that limit yet.
@@ -30,8 +31,6 @@ say what really went wrong. And floor 2 can show icecore-engine's expert cache w
   icecore-probe from before this, icecore says so and what to do about it.
 
 ### Fixed
-- **Models stop with the helper:** closing the helper's window could leave the llama-server it had started running, with
-  the model still in memory. On Windows it now ends with the helper, however that ends.
 - **Floor 2, small screens:** the table map fits a 1366x768 screen without its lower edge cut off.
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each

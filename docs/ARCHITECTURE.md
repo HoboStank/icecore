@@ -90,6 +90,11 @@ POST /api/lora         {id, lora, prompt, scales, max}     a job: floor 10, the 
 POST /api/project/compare  {a, b}    a job: Your project, two files compared table by table (diff.py)
 GET  /api/project/notes              Your project's notes and log; POST {notes?, log?} saves them
 GET  /api/job?id=                    a job's state, progress, result or error
+POST /api/shelf/on     {id, engine_dir?, slots?}   a job: floor 2's shelf; switches Live off, then icecore-engine loads the
+                                     model with `slots` experts of each layer on the card (shelf.py)
+POST /api/shelf/off                  stops the engine
+GET  /api/shelf/state                the server, the writing so far, and the shelf as the engine reports it
+POST /api/shelf/write  {prompt, n_predict?}   writes in the background while the shelf is read; 409 if it can't
 ```
 
 ## Pinned llama.cpp
