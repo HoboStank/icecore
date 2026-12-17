@@ -116,7 +116,7 @@ def run(args, home=None, llama_dir=None, timeout=1800):
     if d.get("crash") == "card":
         raise ProbeError(cardcheck.failed(lib, d.get("why")))
     if not d.get("ok", False):
-        raise ProbeError(d.get("error") or "icecore-probe failed (exit code %d)" % p.returncode)
+        raise ProbeError(in_plain_words(d.get("error")) or "icecore-probe failed (exit code %d)" % p.returncode)
     return d
 
 
@@ -262,4 +262,13 @@ LOADS_WEIGHTS = ("trace", "live", "eval", "lora")
 
 def load_mode_args():
     """llama.cpp's --load-mode for a program that loads a model's weights (the probe and llama-server take the same)."""
-    return ["--load-mode", "none"] if os.environ.get("ICECORE_NO_MMAP") == "1" else []
+    return ["--load-mode", "none"] if os.environ.get("ICECORE_NO_MMAP", "").strip() == "1" else []
+
+
+def in_plain_words(error):
+    """The probe's own error; when it is too old for ICECORE_NO_MMAP, what to do about it instead."""
+    if "unknown option '--load-mode'" not in (error or ""):
+        return error
+    return ("ICECORE_NO_MMAP=1 is set, but this icecore-probe is older than this icecore: it can't load a model without "
+            "memory mapping yet. Close icecore and start it again with its start file, which fetches the right "
+            "icecore-probe, or start it without ICECORE_NO_MMAP.")

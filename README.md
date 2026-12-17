@@ -100,6 +100,7 @@ mapping. Normally llama.cpp maps the model file and the system reads its pieces 
 card on Windows (issue #23), together with a bigger page file. Set it before you start icecore:
 
 - Windows (Command Prompt): `set ICECORE_NO_MMAP=1`, then `icecore-windows.bat`
+- Windows (PowerShell): `$env:ICECORE_NO_MMAP=1`, then `.\icecore-windows.bat`
 - Linux: `ICECORE_NO_MMAP=1 bash icecore-linux.sh`
 
 It applies to everything that loads a model: Live, Follow one word, chat and the floors that run one.

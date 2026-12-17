@@ -11,7 +11,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 - **Loading without memory mapping:** set `ICECORE_NO_MMAP=1` before starting icecore and every model is read into
   memory once instead of being mapped from its file: in Live, Follow one word, chat and the floors that run a model. A
   tester's 35B model on a 24 GB card didn't finish loading on Windows until mapping was off (#23, reported by
-  Gymnast4777). The probe takes llama.cpp's own `--load-mode` and says which mode it used in its `settings`.
+  Gymnast4777). The probe takes llama.cpp's own `--load-mode` and says which mode it used in its `settings`. With an
+  icecore-probe from before this, icecore says so and what to do about it.
 
 ### Fixed
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop

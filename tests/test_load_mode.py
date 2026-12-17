@@ -50,8 +50,9 @@ def test_models_are_mapped_unless_asked(probe_cmds, monkeypatch, value):
     assert len(probe_cmds) == 5 and not any("--load-mode" in c for c in probe_cmds)
 
 
-def test_no_mmap_reaches_every_probe_command_that_loads_weights(probe_cmds, monkeypatch):
-    monkeypatch.setenv("ICECORE_NO_MMAP", "1")
+@pytest.mark.parametrize("value", ["1", "1 "])      # Windows: `set ICECORE_NO_MMAP=1 && ...` keeps the space
+def test_no_mmap_reaches_every_probe_command_that_loads_weights(probe_cmds, monkeypatch, value):
+    monkeypatch.setenv("ICECORE_NO_MMAP", value)
     calls("m.gguf")
     loads = {c[1]: c[c.index("--load-mode") + 1] if "--load-mode" in c else None for c in probe_cmds}
     # tokenize and weights read the file themselves and never load the model's weights: an older probe needn't know it
@@ -90,3 +91,27 @@ def test_no_mmap_reaches_llama_server(tmp_path, monkeypatch):
         runner.start(str(tmp_path), str(tmp_path / "m.gguf"), ["-c", "4096"], str(tmp_path))
     runner.stop()
     assert seen[0][seen[0].index("--load-mode") + 1] == "none"
+
+
+OLD_PROBE = '{"ok": false, "command": "", "error": "unknown option \'--load-mode\'"}'     # what icecore 1.3.0's probe answers
+
+
+def test_an_older_probe_says_what_to_do(probe_cmds, monkeypatch):
+    monkeypatch.setenv("ICECORE_NO_MMAP", "1")
+    monkeypatch.setattr(probe.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, OLD_PROBE.encode(), b""))
+    with pytest.raises(probe.ProbeError, match="older than this icecore.*start it without ICECORE_NO_MMAP"):
+        probe.trace("m.gguf", "one")
+
+
+@pytest.mark.parametrize("log, says", [("", "older than this icecore.*start it without ICECORE_NO_MMAP"),
+                                       ("llama.cpp's own reason", "stopped while loading the model: llama.cpp's own reason")])
+def test_live_passes_on_why_the_probe_stopped(tmp_path, monkeypatch, log, says):
+    """An older probe refuses the option before it logs anything: Live said only that the engine stopped."""
+    monkeypatch.setenv("ICECORE_NO_MMAP", "1")
+    monkeypatch.setattr(live.probe_mod, "find_probe", lambda home=None: "icecore-probe")
+    monkeypatch.setattr(live.winrt, "check", lambda *a: None)
+    popen = subprocess.Popen
+    code = "import sys; sys.stderr.write(sys.argv[1]); sys.stderr.flush(); print(sys.argv[2]); sys.exit(1)"
+    monkeypatch.setattr(live.subprocess, "Popen", lambda c, **k: popen([sys.executable, "-c", code, log, OLD_PROBE], **k))
+    with pytest.raises(live.LiveError, match=says):
+        live.Session(str(tmp_path / "home")).on(str(tmp_path / "m.gguf"), str(tmp_path), {"-ngl": "0"})
