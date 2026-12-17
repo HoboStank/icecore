@@ -7,6 +7,13 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Added
+- **Floor 2, the shelf:** icecore-engine's expert cache, watched while it writes. The room opens the model with
+  icecore-engine (its folder, and how many experts of each layer the card keeps), and draws the card's shelf: which
+  expert sits in each slot, how long ago it was used, the ones that just arrived from RAM, and the one that leaves next.
+  Click a slot and the engine's rule is worked through with its numbers. Every number is the engine's own, from its new
+  `GET /moe-cache`, which no icecore-engine release has yet: it needs a build of its `icecore` branch for now.
+
 ### Fixed
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each

@@ -5,6 +5,8 @@
 // Every place here is llama.cpp's own: Live's ready event carries icecore-probe's weights_on, read from the tables the
 // graph really used (probe/icecore-probe.cpp, weights_json), and with this probe `tables` names every table under its
 // place. Sizes are the file's tensor table (read); sums say so (worked).
+// The shelf (below the map): icecore-engine's expert cache, watched while it writes. Every slot, age and counter is the
+// engine's own, from its llama-server's GET /moe-cache (helper/icecore/shelf.py); nothing on the shelf is guessed.
 // Self-contained: registerFloor(2, ...) lets the cutaway building open it as a room at #/floor/2.
 
 const PL = { el: null, layer: null, timer: null, seen: null };
@@ -46,8 +48,10 @@ function placementRoom(el) {
         <div class="pl-key" data-nonum="label"><i class="pl-desk"></i>on the desk (the card) <i class="pl-cellar"></i>in the cellar (normal memory)
           <i class="pl-exp"></i>expert tables (outlined) <i class="pl-unk"></i>place not known yet</div></div>
       <div><div class="card" id="pl-side"></div><div class="card" id="pl-word"></div></div>
-    </div>`;
+    </div>
+    <div class="card sh-card" id="pl-shelf"></div>`;
   plTop(eng); plMap(eng); plSide(eng); plWord(eng);
+  shStart();
   clearInterval(PL.timer);
   PL.timer = setInterval(() => {   // Live switching on fills the room in
     if (!PL.el || !document.body.contains(PL.el)) return clearInterval(PL.timer);
@@ -158,7 +162,227 @@ function plWord(eng) {
     : `<p>Each word reads ${wk(fGB(d), "bytes a word reads" + share + ", worked from the file's sizes")} of tables. Load the model to see how much of that is on the desk.</p>`}`;
 }
 
-function plStop() { clearInterval(PL.timer); PL.el = null; PL.seen = null; }
+// ---- the shelf: icecore-engine's expert cache, watched while it writes ----
+// The desk (the card) keeps a shelf with a few slots per layer; the cellar (RAM) holds every expert. Each word, the
+// router asks each layer for a few experts: one on the shelf is a hit, one that isn't is a miss, fetched up the stairs
+// (the card's link), and some other expert has to leave the shelf to make room.
+const SH = { timer: null, st: null, prev: {}, born: {}, pick: null, busy: false, err: null, form: null };
+const SH_SRC = {
+  json: "icecore-engine src/llama-moe-cache.cpp:1060-1195 (state_json: the counters and every slot, as the engine keeps them)",
+  route: "icecore-engine tools/server/server-context.cpp:3208-3225 (GET /moe-cache, read in the pause between two words)",
+  lru: "icecore-engine ggml/src/ggml-cuda/internal-ops.cu:40-41 (the card's own lookup: a miss takes the slot of its layer used longest ago, the lowest slot on ties)",
+  pool: "icecore-engine ggml/src/ggml-cuda/internal-ops.cu:129-130 (pooled: an empty slot first, else the highest age ÷ 2^class)",
+  classlru: "icecore-engine src/llama-moe-cache.cpp:24-33 (ClassLRU: uses that fade with a half-life of 128 tokens, in 8 classes; the highest age ÷ 2^class leaves)",
+  cmd: "helper/icecore/shelf.py:55-60 (engine_args: the command of icecore-engine's start.cmd)",
+};
+const SH_RULE = {
+  lru: { name: "least recently used", src: "lru",
+    how: "Each layer has its own row of slots. A miss takes the slot in its row that was used longest ago." },
+  pooled_classlru: { name: "ClassLRU, pooled", src: "pool",
+    how: "All layers share the slots. Each expert's uses are counted and fade by half every 128 ticks; the count's class is floor(log2(count)). A miss takes an empty slot, else the one with the highest age ÷ 2^class: old and rarely used goes first." },
+  classlru: { name: "ClassLRU", src: "classlru",
+    how: "All layers share the slots. Each expert's uses are counted and fade by half every 128 tokens; the count's class is floor(log2(count)), 0 to 7. A miss takes an empty slot, else the one with the highest age ÷ 2^class: old and rarely used goes first." },
+};
+
+function shStart() {
+  clearInterval(SH.timer);
+  SH.prev = {}; SH.born = {};
+  shPoll();
+  SH.timer = setInterval(() => {
+    if (!PL.el || !document.body.contains(PL.el)) return clearInterval(SH.timer);
+    if (SH.busy || !API.online) return;
+    const live = SH.st && SH.st.on;
+    if (live || ++SH.idle % 4 === 0) shPoll();   // twice a second while it is open, else every two seconds
+  }, 500);
+  SH.idle = 0;
+}
+async function shPoll() {
+  if (!API.online) { shDraw(); return; }
+  try { SH.st = await API.get("/api/shelf/state"); } catch (e) { SH.st = null; SH.err = e.message; }
+  shDraw();
+}
+
+// the slots of one group, in rows: each layer's own row (lru), or rows of the shared shelf (ClassLRU)
+function shRows(g) {
+  const per = Math.max(1, g.slots_per_layer || g.slots.length);
+  const rows = [];
+  if (g.rule === "lru") {
+    g.layers.forEach((il, k) => rows.push({ label: "layer " + il, il, from: k * per, slots: g.slots.slice(k * per, (k + 1) * per) }));
+  } else {
+    for (let i = 0; i < g.slots.length; i += per) {
+      const slots = g.slots.slice(i, i + per);
+      rows.push({ label: `slots ${i}–${i + slots.length - 1}`, from: i, slots });
+    }
+  }
+  return rows;
+}
+// the slot each rule empties next: per layer row (lru), or one for the whole shared shelf (ClassLRU)
+const shScore = (g, s) => g.rule === "lru" ? s[2] : s[2] / Math.pow(2, Math.max(0, s[3]));
+function shNext(g) {
+  const out = new Set();
+  const pickIn = (from, slots) => {
+    let best = -1, bestV = -1;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      if (!s) return;                              // an empty slot is taken first: nothing has to leave
+      const v = shScore(g, s);
+      if (v > bestV) { best = i; bestV = v; }      // the lowest slot on ties, like the engine
+    }
+    if (best >= 0) out.add(from + best);
+  };
+  if (g.rule === "lru") shRows(g).forEach(r => pickIn(r.from, r.slots));
+  else pickIn(0, g.slots);
+  return out;
+}
+
+function shDraw() {
+  const box = PL.el && $("#pl-shelf", PL.el);
+  if (!box) return;
+  if (!API.online) { box.innerHTML = needsHelper("the shelf on the card"); return; }
+  const st = SH.st, on = st && st.on, c = on ? st.cache : null;
+  const head = `<div class="pl-h">The shelf on the desk <span class="dim">icecore-engine's expert cache, live</span></div>
+    <p class="sh-lead">Think of the desk as a small shop and the cellar as its warehouse. The warehouse holds every expert of
+      every layer; the shop's <b>shelf</b> has room for only a few per layer. For each word, the router asks every layer for
+      its experts. One already on the shelf is a <b class="sh-hit-t">hit</b>: picked up in a blink. One that isn't is a
+      <b class="sh-miss-t">miss</b>: fetched up the stairs from the cellar, and to make room, another expert leaves the shelf.
+      Below is the real shelf, read from the engine while it writes.</p>`;
+  // the controls are drawn again only when they change, so typing in them is never lost
+  const w = on && st.writing;
+  const ck = JSON.stringify([!!on, SH.busy, SH.err, w ? w.done : null]);
+  if (!$("#sh-ctl", box) || SH.ck !== ck) {
+    box.innerHTML = head + `<div id="sh-ctl">${on ? shControls(st) : shForm(st)}</div><div id="sh-live"></div>`;
+    SH.ck = ck; shWire(box);
+  }
+  const live = $("#sh-live", box);
+  if (!on) { live.innerHTML = ""; return; }
+  const text = w ? `<div class="sh-text">${esc(w.text) || `<span class="dim">…</span>`}${w.error ? `<p class="err">${esc(w.error)}</p>` : ""}</div>` : "";
+  if (!c || c.error) {
+    live.innerHTML = text + `<p class="err">The engine did not hand out its shelf: ${esc((c && c.error) || "no answer")}</p>`;
+    return;
+  }
+  const groups = c.groups || [];
+  const layers = c.layers || [];
+  const hits = layers.reduce((a, l) => a + l.hits, 0), misses = layers.reduce((a, l) => a + l.misses, 0);
+  const how = "icecore-engine's own count on this PC: GET /moe-cache (" + SH_SRC.json + ")";
+  const gpuB = groups.filter(g => g.lookup === "GPU").reduce((a, g) => a + g.expert_bytes * layers.filter(l => l.group === g.id).reduce((s, l) => s + l.misses, 0), 0);
+  const cpuB = (c.totals.small.bytes || 0) + (c.totals.large.bytes || 0);
+  const rate = hits + misses ? hits / (hits + misses) : null;
+  const counters = `<div class="sh-count">
+      <div><b>${rate == null ? lb("–") : wk((rate * 100).toFixed(1) + "%", `hits ÷ (hits + misses) = ${fmt(hits)} ÷ ${fmt(hits + misses)}, the engine's counts of every layer`)}</b><span>hit rate</span></div>
+      <div><b class="sh-hit-t">${ms(fmt(hits), "hits of every layer, " + how)}</b><span>hits: already on the shelf</span></div>
+      <div><b class="sh-miss-t">${ms(fmt(misses), "misses of every layer, " + how)}</b><span>misses: fetched from the cellar</span></div>
+      <div><b>${gpuB ? wk(fmtBytes(gpuB), "misses of the card's lookup × the bytes of one expert (expert_bytes), both from the engine") : ""}${gpuB && cpuB ? " + " : ""}${cpuB || !gpuB ? ms(fmtBytes(cpuB), "bytes the CPU lookup uploaded, " + how) : ""}</b><span>carried up the stairs</span></div>
+    </div>`;
+  const now = Date.now(), seen = {};
+  const grids = groups.map(g => {
+    const rule = SH_RULE[g.rule] || SH_RULE.lru, next = shNext(g), maxAge = Math.max(1, ...g.slots.filter(Boolean).map(s => s[2]));
+    const lstat = {}; layers.forEach(l => { lstat[l.il] = l; });
+    const rows = shRows(g).map(r => {
+      const tiles = r.slots.map((s, i) => {
+        const k = g.id + ":" + (r.from + i), id = s ? s[0] + ":" + s[1] : "", was = SH.prev[k];
+        seen[k] = { id, age: s ? s[2] : 0 };
+        if (was && was.id !== id && s) SH.born[k] = { t: now, kind: "new" };
+        else if (was && s && was.id === id && s[2] < was.age) SH.born[k] = { t: now, kind: "hit" };
+        const b = SH.born[k], fresh = b && now - b.t < 1400 ? " " + b.kind : "";
+        if (!s) return `<i class="sh-slot empty${next.has(r.from + i) ? " next" : ""}" data-k="${k}" data-tip="${esc(`<b>slot ${r.from + i}</b><br>empty: the next miss goes here`)}"></i>`;
+        const op = 0.28 + 0.72 * (1 - Math.min(1, s[2] / maxAge));
+        const tip = `<b>layer ${s[0]}, expert ${s[1]}</b><br>slot ${r.from + i}, last used ${s[2]} ${g.age_unit} ago` +
+          (s[3] >= 0 ? `<br>class ${s[3]}, use count ${s[4]}` : "") + (next.has(r.from + i) ? "<br><b>leaves next</b>, by the engine's rule" : "") +
+          "<br>(the engine's own report, GET /moe-cache)";
+        const label = r.slots.length > 24 ? "" : g.rule === "lru" ? s[1] : `${s[0]}·${s[1]}`;   // a shared shelf names the layer too
+        return `<i class="sh-slot${fresh}${next.has(r.from + i) ? " next" : ""}${SH.pick === k ? " on" : ""}" data-k="${k}" style="--a:${op.toFixed(2)}" data-tip="${esc(tip)}">${label}</i>`;
+      }).join("");
+      const l = r.il != null ? lstat[r.il] : null, lr = l && l.hits + l.misses ? l.hits / (l.hits + l.misses) : null;
+      return `<div class="sh-row"><span class="sh-lab" data-nonum="label">${r.label}</span>${r.il == null ? "" : `
+        <span class="sh-lrate" data-nonum="label" data-tip="${esc(l ? `<b>layer ${r.il}</b><br>${l.hits} hits, ${l.misses} misses (the engine's count)` : "")}">${lr == null ? "" : `<i style="width:${(lr * 100).toFixed(1)}%"></i>`}</span>`}
+        <span class="sh-slots" style="grid-template-columns:repeat(${r.slots.length},minmax(0,1fr))">${tiles}</span></div>`;
+    }).join("");
+    // a shared shelf has no row per layer, so each layer's hits and misses get their own strip
+    const strip = g.rule === "lru" ? "" : `<div class="sh-layers">${g.layers.map(il => { const l = lstat[il], lr = l && l.hits + l.misses ? l.hits / (l.hits + l.misses) : null;
+      return `<span data-nonum="label" data-tip="${esc(l ? `<b>layer ${il}</b><br>${l.hits} hits, ${l.misses} misses (the engine's count)` : "")}">layer ${il}<span class="sh-lrate">${lr == null ? "" : `<i style="width:${(lr * 100).toFixed(1)}%"></i>`}</span></span>`; }).join("")}</div>`;
+    return `<div class="sh-group"><div class="dim pl-small">${nm(esc(g.device))}: ${ms(fmt(g.n_slots), "slots of this group, " + how)} slots,
+        ${g.rule === "lru" ? `${ms(fmt(g.slots_per_layer), "slots of each layer, " + how)} for each of ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers` : `shared by ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers`},
+        ${ms(fmt(g.n_expert), "experts of each layer in the cellar, " + how)} experts per layer in the cellar. Lookup on the ${g.lookup === "GPU" ? "card" : "processor"}, rule: <b>${rule.name}</b>.</div>
+      ${strip}<div class="sh-grid${g.rule === "lru" ? "" : " shared"}">${rows}</div></div>`;
+  }).join("");
+  SH.prev = seen;
+  live.innerHTML = text + counters +
+    (groups.length ? grids : `<p class="dim">The engine caches no layer: no layer kept all its experts in RAM.</p>`) +
+    `<div class="pl-key sh-key" data-nonum="label"><i class="sh-k-fresh"></i>bright: used just now <i class="sh-k-old"></i>dim: not used for a while
+      <i class="sh-k-new"></i>just arrived from the cellar <i class="sh-k-hit"></i>used again <i class="sh-k-next"></i>leaves next <i class="sh-k-empty"></i>empty</div>
+    <div id="sh-why">${shWhy(c)}</div>
+    <p class="dim pl-small">Sources: <code>${esc(SH_SRC.json)}</code>; <code>${esc(SH_SRC.route)}</code>; the rule: <code>${esc(SH_SRC[(SH_RULE[(groups[0] || {}).rule] || SH_RULE.lru).src])}</code>; the command: <code>${esc(SH_SRC.cmd)}</code>.</p>`;
+  shWireSlots(live);
+}
+
+// the white box: one slot, and the rule worked through with its numbers
+function shWhy(c) {
+  const groups = c.groups || [];
+  for (const g of groups) {
+    const rule = SH_RULE[g.rule] || SH_RULE.lru;
+    if (!SH.pick || !SH.pick.startsWith(g.id + ":")) continue;
+    const i = +SH.pick.split(":")[1], s = g.slots[i];
+    if (!s) return `<div class="sh-why"><b>Slot ${nm(String(i))}</b> is empty: the next miss takes it, and nothing has to leave.</div>`;
+    const next = [...shNext(g)];
+    const row = g.rule === "lru" ? shRows(g).find(r => i >= r.from && i < r.from + r.slots.length) : { from: 0, slots: g.slots };
+    const rival = next.map(n => [n, g.slots[n]]).find(([n]) => n >= row.from && n < row.from + row.slots.length);
+    const score = v => g.rule === "lru" ? `age ${v[2]}` : `${v[2]} ÷ 2^${v[3]} = ${(v[2] / Math.pow(2, v[3])).toFixed(2)}`;
+    return `<div class="sh-why"><b>${nm(`Layer ${s[0]}, expert ${s[1]}`)}</b>, in slot ${nm(String(i))}.
+      <p>${rule.how}</p>
+      <p>This one: last used ${ms(fmt(s[2]), "the engine's age of this slot")} ${esc(g.age_unit)} ago${s[3] >= 0 ? `, class ${ms(String(s[3]), "the engine's class of this slot")} (use count ${ms(String(s[4]), "the engine's faded use count (CRF)")}), so its score is ${wk(score(s), "age ÷ 2^class, the engine's own order")}` : ""}.
+      ${rival ? (rival[0] === i ? `<b>It leaves next</b>: no other ${g.rule === "lru" ? "slot of its layer" : "slot"} scores higher.` :
+        `The next to leave is ${nm(`layer ${rival[1][0]}, expert ${rival[1][1]}`)} in slot ${nm(String(rival[0]))}: ${wk(score(rival[1]), "the highest score, worked the engine's way")}.`) : ""}</p></div>`;
+  }
+  return `<p class="dim pl-small">Click a slot to see the rule worked through with its numbers.</p>`;
+}
+
+function shForm(st) {
+  const f = SH.form || (SH.form = { dir: "", slots: 64 });
+  const moe = M.moe && M.moe.nUsed;
+  return `<div class="sh-form">
+      ${moe ? "" : `<p class="err">${mname()} has no experts, so it has no shelf. Open an expert model, such as Qwen4-35B-A3B.</p>`}
+      <label>icecore-engine's folder <input id="sh-dir" type="text" spellcheck="false" value="${esc(f.dir)}" placeholder="${esc((st && st.engine_dir_default) || "")}"></label>
+      <label>slots per layer <input id="sh-n" type="number" min="1" max="512" value="${esc(String(f.slots))}"></label>
+      <button class="primary" id="sh-on" ${moe && !SH.busy ? "" : "disabled"}>${SH.busy ? "Loading…" : "Open the shelf"}</button>
+      <p class="dim pl-small">This loads ${mname()} with icecore-engine (not the official llama.cpp) and switches Live off: one model on the card at a time.
+        Every expert stays in RAM, and the card keeps the slots you choose of each layer. It needs an NVIDIA card and icecore-engine's zip unpacked in that folder.
+        The command: <code>${esc(SH_SRC.cmd)}</code>.</p>
+      ${SH.err ? `<p class="err">${esc(SH.err)}</p>` : ""}</div>`;
+}
+function shControls(st) {
+  const w = st.writing;
+  return `<div class="sh-form">
+      <input id="sh-q" type="text" value="${esc(SH.q || "Why does ice float?")}">
+      <button class="primary" id="sh-go" ${w && !w.done ? "disabled" : ""}>${w && !w.done ? "Writing…" : "Write and watch"}</button>
+      <button id="sh-off">Close the shelf</button>
+      <span class="dim pl-small">${nm(esc(((st.config || {}).engine_dir) || ""))}</span></div>
+    ${SH.err ? `<p class="err">${esc(SH.err)}</p>` : ""}`;
+}
+function shWire(box) {
+  const on = $("#sh-on", box);
+  if (on) on.onclick = async () => {
+    SH.form = { dir: $("#sh-dir", box).value.trim(), slots: +$("#sh-n", box).value || 64 };
+    SH.busy = true; SH.err = null; shDraw();
+    try {
+      const job = await API.post("/api/shelf/on", { id: STATE.modelId, engine_dir: SH.form.dir || null, slots: SH.form.slots });
+      await pollJob(job);
+    } catch (e) { SH.err = "The shelf could not open: " + e.message; }
+    SH.busy = false; shPoll();
+  };
+  const off = $("#sh-off", box);
+  if (off) off.onclick = async () => { SH.busy = true; await API.post("/api/shelf/off").catch(() => {}); SH.busy = false; SH.prev = {}; shPoll(); };
+  const go = $("#sh-go", box);
+  if (go) go.onclick = async () => {
+    SH.q = $("#sh-q", box).value; SH.err = null; SH.prev = {};
+    try { await API.post("/api/shelf/write", { prompt: SH.q, n_predict: 64 }); } catch (e) { SH.err = e.message; }
+    shPoll();
+  };
+}
+function shWireSlots(box) {
+  $$(".sh-slot", box).forEach(t => t.onclick = () => { SH.pick = SH.pick === t.dataset.k ? null : t.dataset.k; if (SH.st && SH.st.cache) $("#sh-why", box).innerHTML = shWhy(SH.st.cache); $$(".sh-slot.on", box).forEach(x => x.classList.remove("on")); if (SH.pick) t.classList.add("on"); });
+}
+
+function plStop() { clearInterval(PL.timer); clearInterval(SH.timer); PL.el = null; PL.seen = null; }
 if (typeof registerFloor === "function") {
   registerFloor(2, { room: el => placementRoom(el), stop: plStop, state: "shown" });
 }

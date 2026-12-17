@@ -103,6 +103,22 @@ def stop():
     return {"running": False}
 
 
+def stream(path, body, timeout=600):
+    """Forward one streaming request to the running llama-server: yields each server-sent event's JSON."""
+    with _lock:
+        s = _srv
+    if not s or not s.get("ready"):
+        raise RuntimeError("no model is loaded")
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(f"http://127.0.0.1:{s['port']}{path}", data=data,
+                                 headers={"Authorization": "Bearer " + s["key"], "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
+                yield json.loads(line[5:].strip())
+
+
 def call(path, body=None, timeout=600):
     """Forward one request to the running llama-server (127.0.0.1)."""
     with _lock:

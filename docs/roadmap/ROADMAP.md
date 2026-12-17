@@ -111,15 +111,19 @@ Already there:
 - Live starts with the settings the fit calculator chose: [`live.py#L46`](../../helper/icecore/live.py#L46).
 - In icecore-engine: the expert cache, which keeps the most used experts on the card and fetches the rest from RAM
   without waiting for the CPU:
-  [`src/llama-moe-cache.cpp`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/src/llama-moe-cache.cpp#L1244-L1258),
+  [`src/llama-moe-cache.cpp#L1490-L1573`](https://github.com/HoboStank/icecore-engine/blob/dd05ffdf5971b8ac80aa34f5c2bffa830d762165/src/llama-moe-cache.cpp#L1490-L1573) (the lookup of each layer),
   switched on by `--moe-cache-mib` and `--moe-cache-nopause`:
   [`common/arg.cpp#L2764-L2795`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/common/arg.cpp#L2764-L2795).
   Its measured speeds are in [`experimental/MORE.md`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/experimental/MORE.md#what-i-measured).
+- The shelf (Dec 17): the engine hands out its cache as JSON, every slot's expert, age and class and the hit and miss
+  counters ([`state_json`](https://github.com/HoboStank/icecore-engine/blob/dd05ffdf5971b8ac80aa34f5c2bffa830d762165/src/llama-moe-cache.cpp#L1060-L1195), llama-server
+  `GET /moe-cache`), and the floor 2 room draws it live while the engine writes:
+  [`shelf.py#L55-L60`](../../helper/icecore/shelf.py#L55-L60) starts the engine with its own command.
 
 Missing:
 - No page shows which tables sit on the card and which in RAM. The fit rows are totals per device.
-- The expert cache's hits and misses are not shown in icecore. Live already lights up the experts each word picks
-  ([`live_explore.js`](../../web/src/live_explore.js)); the same plates could show "on the card" or "fetched".
+- Live's plates don't yet say "on the card" or "fetched" for the experts each word picks
+  ([`live_explore.js`](../../web/src/live_explore.js)): Live runs the official llama.cpp, the shelf runs icecore-engine.
 
 ### 3. Prompt and chat template
 

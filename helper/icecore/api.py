@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import diff, fit, live, netlog, probe, replay, runner
+from . import diff, fit, live, netlog, probe, replay, runner, shelf
 from .gguf import read_gguf, value_to_json
 
 BIG = 64
@@ -57,7 +57,7 @@ class Jobs:
             try:
                 job["result"] = fn(lambda done, total=None: job.__setitem__("progress", [done, total]))
                 job["state"] = "done"
-            except (live.LiveError, probe.ProbeError, replay.ReplayError) as e:      # written for the page: no code name in front
+            except (live.LiveError, probe.ProbeError, replay.ReplayError, shelf.ShelfError) as e:      # written for the page: no code name in front
                 job["error"] = str(e)
                 job["state"] = "failed"
             except Exception as e:  # shown on the page in plain words
@@ -442,3 +442,25 @@ def register(app):
         except KeyError as e:
             return 404, {"error": str(e.args[0]) if e.args else "not found"}
     app.route("GET", "/api/live/kv", live_kv_last)
+
+    # ---- floor 2's shelf: icecore-engine's expert cache, watched while it writes (see shelf.py; at the end, like floor 6) ----
+    shelf_engine = shelf.Shelf(home)
+    app.shelf = shelf_engine
+
+    def shelf_on(q, b):
+        p = path_of(b)
+
+        def go(prog):
+            live_engine.off()     # one model on the card at a time
+            return shelf_engine.on(p, b.get("engine_dir") or None, b.get("slots", shelf.SLOTS_DEFAULT))
+        return jobs.start("shelf-on", go)
+    app.route("POST", "/api/shelf/on", shelf_on)
+    app.route("POST", "/api/shelf/off", lambda q, b: shelf_engine.off())
+    app.route("GET", "/api/shelf/state", lambda q, b: shelf_engine.state())
+
+    def shelf_write(q, b):
+        try:
+            return shelf_engine.write(b.get("prompt", ""), b.get("n_predict", 64))
+        except shelf.ShelfError as e:
+            return 409, {"error": str(e)}
+    app.route("POST", "/api/shelf/write", shelf_write)
