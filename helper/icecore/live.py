@@ -101,7 +101,7 @@ def plan(home, lib, model_path, ctx):
     f = fit.fit_now(lib, model_path, extra_args=("-c", str(ctx)))
     if not f["ok"]:
         if f.get("why"):
-            raise NoPlan(f["why"], card=False)
+            raise LiveError(f["why"]) if f.get("devices") else NoPlan(f["why"], card=False)      # not about room on the card
         said = " ".join(f.get("notes", [])[-2:])
         raise NoPlan("llama.cpp's fit calculator found no settings that fit on this PC right now%s. Close other programs "
                      "that use the graphics card, or try a smaller file of this model." % (" (%s)" % said if said else ""),
