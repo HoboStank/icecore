@@ -235,11 +235,14 @@ check_card() {  # 0 = the CUDA build computes on the card; 1 = it can't; 2 = the
 driver_hint() {  # the card test says the driver is too old for this build: say which driver would do (#30)
     case "$WHY" in *"driver is too old"*) ;; *) return 0 ;; esac
     local have need
-    have=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9][0-9.]*\).*/\1/p' | head -n 1)
-    need=$(printf '%s' "$PIN_CUDA_NAME" | sed -n 's/.*-cuda-\([0-9][0-9.]*\)-.*/\1/p')
+    # nvidia-smi shows "CUDA Version: 13.2", newer ones "CUDA UMD Version: 13.3" (seen with driver 610.88). Unless both
+    # numbers are clear and the driver's is the lower one, this says nothing: no hint is better than a wrong one.
+    have=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA \(UMD \)\{0,1\}Version: *\([0-9][0-9]*\.[0-9][0-9]*\)[ |.].*/\2/p' | head -n 1)
+    need=$(printf '%s' "$PIN_CUDA_NAME" | sed -n 's/.*-cuda-\([0-9][0-9]*\.[0-9][0-9]*\)[-.].*/\1/p')
     [ -n "$have" ] && [ -n "$need" ] || return 0
+    [ "${have%.*}" -lt "${need%.*}" ] || { [ "${have%.*}" -eq "${need%.*}" ] && [ "${have#*.}" -lt "${need#*.}" ]; } || return 0
     say "  Your NVIDIA driver goes up to CUDA $have, and this build is made with CUDA $need. With a driver whose"
-    say "  nvidia-smi shows CUDA Version $need or higher, the CUDA build can work here."
+    say "  nvidia-smi shows CUDA Version (or CUDA UMD Version) $need or higher, the CUDA build can work here."
 }
 
 check_cuda() {  # 0 = use the CUDA build; 1 = it can't compute on the card, so use another one

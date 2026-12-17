@@ -11,11 +11,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
-- **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
+- **Start file:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
-- **Start file, Windows:** the same hint as on Linux. It reads both the older `CUDA Version` and the newer
-  `CUDA UMD Version` in `nvidia-smi`, and says nothing when the driver's number is missing, unclear or already high
-  enough (#30).
+  It reads both the older `CUDA Version` and the newer `CUDA UMD Version` in `nvidia-smi`, and says nothing when the
+  driver's number is missing, unclear or already high enough.
 
 ## [1.3.0] - 2026-12-12
 

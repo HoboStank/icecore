@@ -196,16 +196,14 @@ def test_a_driver_too_old_for_the_build_says_which_driver_would_do(ic):
     assert ic.build() == "vulkan", out
     need = ic.pins["llama.cpp"][SYSTEM]["cuda"]["name"].split("-cuda-")[1].split("-")[0]
     assert f"Your NVIDIA driver goes up to CUDA 13.2, and this build is made with CUDA {need}." in out, out
-    shows = "CUDA Version (or CUDA UMD Version)" if WINDOWS else "CUDA Version"
-    assert f"nvidia-smi shows {shows} {need} or higher" in out, out
+    assert f"nvidia-smi shows CUDA Version (or CUDA UMD Version) {need} or higher" in out, out
     out = ic.start("fail", STUB_SMI=smi, ICECORE_BACKEND="cuda")       # asked for CUDA: the same hint
     assert "Your NVIDIA driver goes up to CUDA 13.2" in out, out
     ic2 = ic.start("crash", STUB_SMI=smi, ICECORE_BACKEND="")          # another reason: no hint
     assert "Your NVIDIA driver goes up to" not in ic2, ic2
 
 
-@pytest.mark.skipif(not WINDOWS, reason="the start file for Linux reads nvidia-smi in its own way")
-def test_windows_reads_both_kinds_of_nvidia_smi_and_never_guesses(ic):
+def test_the_driver_hint_reads_both_kinds_of_nvidia_smi_and_never_guesses(ic):
     def hint(smi):
         out = ic.start("fail", STUB_SMI=smi, ICECORE_BACKEND="cuda")   # asked for CUDA: each start tests again
         assert REASON in out, out
