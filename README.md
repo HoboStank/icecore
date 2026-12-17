@@ -82,17 +82,20 @@ icecore is new and has been tested properly on two PCs:
 - Windows 11 with an NVIDIA RTX 5090: llama.cpp's CUDA, Vulkan and CPU builds, and the CUDA and CPU builds in Ubuntu
   24.04 under WSL. Models from 7 families opened, loaded and answered: Llama, Qwen 2 / 2.5, Qwen 3, the Qwen 3 mixture
   of experts, Gemma 3, Phi and Qwen4.
-- A tester's Linux PC (Ubuntu 26.04) with three Quadro RTX 4000 cards (8 GB each), one card at a time: the Vulkan and CPU
-  builds worked, the CUDA build crashed on the first word (issue #4). That is why icecore tests the CUDA build on your card
-  before using it.
+- A tester's Linux PC (Ubuntu 26.04) with three Quadro RTX 4000 cards (8 GB each), one card at a time: the Vulkan build
+  worked, last tested with 1.3.0, and so did the CPU build with 1.0.0. The CUDA build can't compute on those cards with
+  their driver (595, issue #4). That is why icecore tests the CUDA build on your card before using it, and moves to Vulkan
+  by itself if it fails. It did the same on two more older cards, an RTX 2070 laptop (issue #30) and a GTX 960M (issue #42),
+  and Vulkan worked on both.
 
 On a third PC, an Ubuntu server with an RTX 3060, icecore 1.0.1 didn't find the card and used the CPU build. We don't know
 why yet (issue #6).
 
 Since 1.1, a model that is bigger than your card's memory is split between the card and normal memory, the way llama.cpp's
 fit calculator plans it, for Live and for Follow one word. That was tested on one of those 8 GB cards with
-Qwen3 30B A3B (a 14.7 GB file): about 10 tokens a second with Live off, and 8 to 9 with Live on. It also worked with an
-18.6 GB file on the RTX 5090 told to use only about 7 GB.
+Qwen3 30B A3B. With 1.3.0 and an 18.6 GB file: 14.3 tokens a second with Live off and 13.0 with Live on (issue #3). With
+1.1 and a 14.7 GB file: about 10 with Live off, and 8 to 9 with Live on. The 18.6 GB file also worked on the RTX 5090 told
+to use only about 7 GB.
 
 If a big model never finishes loading, or your PC runs short of memory while it loads, try loading it without memory
 mapping. Normally llama.cpp maps the model file and the system reads its pieces in as they are needed. With

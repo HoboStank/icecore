@@ -126,7 +126,7 @@ class Install:
         path.write_bytes(raw.getvalue())
         a["url"], a["sha256"] = path.as_uri(), hashlib.sha256(raw.getvalue()).hexdigest()
 
-    def start(self, check="pass", **env):
+    def run(self, check="pass", **env):
         name = sync_pins.SCRIPTS[SYSTEM]
         with open(os.path.join(ROOT, name), "rb") as fh:
             text = sync_pins.apply(fh.read().decode("utf-8"), self.pins, SYSTEM)
@@ -138,8 +138,11 @@ class Install:
         e.update(env)
         cmd = f'cmd /d /s /c ""{script}""' if WINDOWS else ["bash", str(script)]
         r = subprocess.run(cmd, env=e, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-        out = (r.stdout + r.stderr).decode("utf-8", "replace")
-        assert r.returncode == 0 and "HELPER STARTED" in out, out
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace")
+
+    def start(self, check="pass", **env):
+        rc, out = self.run(check, **env)
+        assert rc == 0 and "HELPER STARTED" in out, out
         assert not list(self.home.glob("*.old")) and not list(self.home.glob("*.new")), "nothing half-done is left"
         return out
 
