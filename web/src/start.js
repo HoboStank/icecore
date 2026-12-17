@@ -122,8 +122,8 @@ function fitText(f) {
     <td class="n">${r.compute_mib !== undefined ? wk(fmt(r.compute_mib) + " MiB", how + ": working space") : ""}</td>
     <td class="n">${r.free_mib !== undefined ? ms(fmt(r.free_mib) + " MiB", "free memory on the device, measured by llama.cpp just now") : ""}</td></tr>`).join("");
   return `<div style="padding:4px 0 8px">${f.ok ? `<span class="badge ok">fits</span> with these settings:
-    <code>${esc(f.args)}</code>` : `<span class="badge no">no fit found</span>`}
-    <span class="dim" style="font-size:12px">${(f.notes || []).slice(-2).map(esc).join(" · ")}</span>
+    <code>${esc(f.args)}</code>` : f.why ? `<span class="badge no">no answer</span> ${esc(f.why)}` : `<span class="badge no">no fit found</span>`}
+    <span class="dim" style="font-size:12px">${f.why ? "" : (f.notes || []).slice(-2).map(esc).join(" · ")}</span>
     ${rows ? `<table class="facts" style="margin-top:4px"><tr><th>device</th><th class="n">model</th><th class="n">context</th><th class="n">working</th><th class="n">free now</th></tr>${rows}</table>` : ""}</div>`;
 }
 function runFit(id) {

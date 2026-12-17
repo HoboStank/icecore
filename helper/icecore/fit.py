@@ -60,8 +60,8 @@ def fit(llama_dir, model_path, extra_args=(), timeout=600):
         return {"ok": False, "why": f"llama.cpp's fit calculator is not installed ({EXE} missing)"}
     model_path = os.path.abspath(model_path)   # the tools run inside the llama.cpp folder
     cmd = [exe, "-m", model_path, "-v", *extra_args]
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                       cwd=llama_dir)
+    p = _run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+             cwd=llama_dir)
     err = p.stderr.splitlines()
     out = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
     args = out[-1] if out else ""
@@ -69,7 +69,7 @@ def fit(llama_dir, model_path, extra_args=(), timeout=600):
     devices = [ln.split("using device ", 1)[1] for ln in err if "using device " in ln]
     return {"ok": p.returncode == 0 and bool(args), "args": args, "argv": split_args(args), "breakdown": _parse_breakdown(err),
             "notes": notes, "devices": devices, "returncode": p.returncode, "command": " ".join([EXE, "-m", "<model>", *extra_args]),
-            "tail": err[-6:] if p.returncode else []}
+            "tail": err[-6:] if p.returncode else [], "why": _why(p.returncode, args, err, llama_dir)}
 
 
 def _margins(f):
@@ -106,3 +106,58 @@ def fit_now(llama_dir, model_path, extra_args=()):
     f = fit(llama_dir, model_path, extra_args)
     want = _margins(f) if f["ok"] else None
     return fit(llama_dir, model_path, (*extra_args, "-fitt", ",".join(map(str, want)))) if want else f
+
+
+# ---- no answer: what to say (at the end, because pages cite this file by line number) ----
+_NOTHING_FITS = "failed to fit params to free device memory"      # common_fit_params() in llama.cpp's common/fit.cpp
+_ERROR = re.compile(r"^[\d.]+ E (.+)")                             # an error in llama.cpp's log: time, level, text
+_LOG = re.compile(r"^[\d.]+( |$)")                                # any line of that log
+_CANT_RUN = 126                                                   # a shell's code for "it is there, but can't be run"
+_WINDOWS = {0xC0000135: "Windows did not find a DLL it needs",
+            0xC0000139: "a DLL it needs is another version than it expects",
+            0xC000007B: "a DLL it needs is damaged or of the wrong kind",
+            0xC000012F: "a DLL it needs is damaged or of the wrong kind",
+            0xC0000142: "a DLL it needs did not load"}
+
+
+def _cut(code, err):
+    """Did it stop before it had written why? llama.cpp (b13019) leaves with 1 without waiting for its log, so now and then
+    the last lines are missing (2 of 40 runs, measured on Windows)."""
+    said = [ln.strip() for ln in err if ln.strip()]
+    return (code == 1 and (not said or bool(_LOG.match(said[-1]))) and not any(_NOTHING_FITS in ln for ln in said)
+            and not any(map(_ERROR.match, said[-6:])))
+
+
+def _run(cmd, tries=3, **how):
+    """subprocess.run, but a program the system refuses to run is an answer too, and a log that was cut short is asked again."""
+    try:
+        for _ in range(tries):
+            p = subprocess.run(cmd, **how)
+            if not _cut(p.returncode, p.stderr.splitlines()):
+                break
+        return p
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, _CANT_RUN, "", e.strerror or str(e))
+
+
+def _why(code, args, err, llama_dir):
+    """Why the calculator gave no answer, in plain words. None: it answered, or it looked and nothing fits.
+
+    The exit code alone can't tell: llama.cpp (b13019) leaves with 1 when nothing fits and also when it can't read the file."""
+    from . import winrt
+    if (code == 0 and args) or (code == 1 and any(_NOTHING_FITS in ln for ln in err)):
+        return None
+    me = "llama.cpp's fit calculator"
+    said = [ln.strip() for ln in err if ln.strip()]
+    last = said[-1].split(EXE + ": ", 1)[-1] if said else ""
+    shown = "exit code %s" % ("0x%08X" % (code & 0xFFFFFFFF) if abs(code) > 255 else code)      # Windows' codes are known in hex
+    if code in (126, 127) or code & 0xFFFFFFFF in _WINDOWS:
+        return winrt.explain(code, llama_dir) or "%s could not start: %s" % (
+            me, last or "%s (%s)" % (_WINDOWS.get(code & 0xFFFFFFFF, "it did not say why"), shown))
+    if code < 0 or code > 255:
+        return "%s crashed (%s)%s" % (me, shown, ". Its last line: " + last if last else "")
+    if _cut(code, err):
+        return "%s stopped before it could say why (%s). Try again." % (me, shown)
+    # its very last line only says that it stops; the first error of the last few says why
+    first = next((m.group(1) for m in map(_ERROR.match, said[-6:]) if m), last)
+    return "%s stopped without an answer (%s)%s" % (me, shown, ": " + first if first else "")
