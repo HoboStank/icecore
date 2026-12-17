@@ -51,14 +51,20 @@ async function auditBar() {
   fr.remove();
   return bad;
 }
-// ?wide=1: the same checks with Verdana, as wide as some Linux fonts
-if (new URLSearchParams(location.search).has("wide")) $("style").textContent = $("style").textContent.replaceAll('"Segoe UI"', "Verdana");
+// ?wide=1: the same checks with Verdana, as wide as some Linux fonts. ?wide=115: 15% wider still (DejaVu Sans where there is no Verdana)
+(function wideFont() {
+  const w = +new URLSearchParams(location.search).get("wide");
+  if (!w) return;
+  $("style").textContent = (w > 1 ? `@font-face { font-family: Wider; src: local("Verdana"), local("DejaVu Sans"); size-adjust: ${w}%; }\n` : "") +
+    $("style").textContent.replaceAll('"Segoe UI"', w > 1 ? "Wider, Verdana" : "Verdana");
+})();
 async function runAudit() {
   const L0 = M.layers[0];
   const exL = M.layers.findIndex(L => L.ffn === "experts");
   const P = new URLSearchParams(location.search), wait = +(P.get("wait") || 120);
-  const bar = P.has("fit") || P.has("bar") ? await auditBar() : [];
-  const routes = P.has("bar") ? [] : ["#/building", ...FLOORS.map(f => `#/building/${f.n}`), ...FLOORS.map(f => `#/floor/${f.n}`), "#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
+  const only = P.get("only");   // ?only=dice,help: just these pages, without the top bar
+  const bar = !only && (P.has("fit") || P.has("bar")) ? await auditBar() : [];
+  const routes = P.has("bar") ? [] : only ? only.split(",").map(r => "#/" + r) : ["#/building", ...FLOORS.map(f => `#/building/${f.n}`), ...FLOORS.map(f => `#/floor/${f.n}`), "#/model", "#/model/tokenizer", "#/model/embed", "#/model/output", "#/model/output_norm", "#/model/next", "#/model/global_other",
     ...M.layers.slice(0, 4).map(L => `#/layer/${L.il}`),
     ...[...new Set(M.layers.flatMap(L => L.partKeys.map(k => `#/layer/${L.il}/part/${k}`)))].slice(0, 40),
     ...(exL >= 0 ? [`#/layer/${exL}/expert/3`, `#/layer/${exL}/expert/3/neuron/0`] : [`#/layer/0/neuron/ffn/0`]),
@@ -75,6 +81,9 @@ async function runAudit() {
       if (d.scrollHeight > innerHeight + 1 || d.scrollWidth > innerWidth + 1) over.push(`page ${d.scrollWidth}x${d.scrollHeight}`);
       if (st && st.scrollHeight > st.clientHeight + 1) over.push(`main pane ${st.scrollHeight} > ${st.clientHeight}`);
       if (ib && ib.scrollHeight > ib.clientHeight + 1) over.push(`info panel ${ib.scrollHeight} > ${ib.clientHeight}`);
+      // the tapes' rows have a fixed height and hide what doesn't fit, so the sizes above can't tell
+      const low = e => e.getBoundingClientRect().bottom;
+      if ($$(".tape-row").some(row => $$(".tape-left > *, .tape-right > *", row).some(e => low(e) > low(row) + 1))) over.push("a tape's row is cut off");
       fit.push({ route: r, zoom: +FIT.zoom.toFixed(3), over });
     }
   }

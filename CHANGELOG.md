@@ -13,6 +13,8 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
 - **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
+- **Small screens:** the dice tray, Start here and the tapes fit a 1366x768 laptop again without scrolling, also with
+  the wider fonts many Linux systems have. The tapes were too tall on Windows too, once a tape was downloaded (#47).
 
 ## [1.3.0] - 2026-12-12
 
