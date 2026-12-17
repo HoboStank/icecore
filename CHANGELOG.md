@@ -7,6 +7,11 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+## [1.4.0] - not released yet
+
+Mostly fixes from testers: a start script that names what is missing, loading without memory mapping, and messages that
+say what really went wrong. And floor 2 can show icecore-engine's expert cache while it writes.
+
 ### Added
 - **Floor 2, the shelf:** icecore-engine's expert cache, watched while it writes. The room has a second view, "The shelf,
   live": it opens the model with icecore-engine (you say where it is, and how many experts of each layer the card keeps)
