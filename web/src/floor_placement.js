@@ -337,14 +337,14 @@ function shDraw() {
     // a shared shelf has no row per layer, so each layer's hits and misses get their own strip
     const strip = g.rule === "lru" ? "" : `<div class="sh-layers">${g.layers.map(il => { const l = lstat[il], lr = l && l.hits + l.misses ? l.hits / (l.hits + l.misses) : null;
       return `<span data-nonum="label" data-tip="${esc(l ? `<b>layer ${il}</b><br>${l.hits} hits, ${l.misses} misses (the engine's count)` : "")}">layer ${il}<span class="sh-lrate">${lr == null ? "" : `<i style="width:${(lr * 100).toFixed(1)}%"></i>`}</span></span>`; }).join("")}</div>`;
-    return `<div class="sh-group" style="flex-grow:${shRows(g).length}"><div class="dim pl-small">${nm(esc(g.device))}: ${ms(fmt(g.n_slots), "slots of this group, " + how)} slots,
-        ${g.rule === "lru" ? `${ms(fmt(g.slots_per_layer), "slots of each layer, " + how)} for each of ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers` : `shared by ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers`},
-        ${ms(fmt(g.n_expert), "experts of each layer in the cellar, " + how)} experts per layer in the cellar. Lookup on the ${g.lookup === "GPU" ? "card" : "processor"}, rule: <b>${rule.name}</b>.</div>
+    return `<div class="sh-group" style="flex-grow:${shRows(g).length}"><div class="dim pl-small sh-cap">${nm(esc(g.device))}: ${ms(fmt(g.n_slots), "slots of this group, " + how)} slots,
+        ${g.rule === "lru" ? `${ms(fmt(g.slots_per_layer), "slots of each layer, " + how)} for each of ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers` : `shared by ${ms(fmt(g.layers.length), "layers in this group, " + how)} layers`}.
+        ${ms(fmt(g.n_expert), "experts of each layer in the cellar, " + how)} experts of ${ms(fmtBytes(g.expert_bytes), "the bytes of one expert in this group, " + how)} per layer. Lookup on the ${g.lookup === "GPU" ? "card" : "processor"}: <b>${rule.name}</b>.</div>
       ${strip}<div class="sh-grid${g.rule === "lru" ? "" : " shared"}">${rows}</div></div>`;
   }).join("");
   SH.prev = seen;
   const from = [SH_SRC.json, SH_SRC.route, SH_SRC[(SH_RULE[(groups[0] || {}).rule] || SH_RULE.lru).src], SH_SRC.cmd].map(x => `<code>${esc(x)}</code>`).join("<br>");
-  live.innerHTML = `<div class="sh-left">${groups.length ? grids : `<p class="dim">The engine caches no layer: no layer kept all its experts in RAM.</p>`}
+  live.innerHTML = `<div class="sh-left${groups.length > 2 ? " dense" : ""}">${groups.length ? grids : `<p class="dim">The engine caches no layer: no layer kept all its experts in RAM.</p>`}
     <div class="pl-key sh-key" data-nonum="label"><i class="sh-k-fresh"></i>used just now <i class="sh-k-old"></i>long ago
       <i class="sh-k-new"></i>just fetched <i class="sh-k-hit"></i>used again <i class="sh-k-next"></i>leaves next unless used <i class="sh-k-empty"></i>empty</div></div>
     <div class="sh-side">${counters}${text}<div id="sh-why">${shWhy(c)}</div>
