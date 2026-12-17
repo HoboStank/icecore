@@ -380,7 +380,7 @@ function shForm(st) {
   const moe = M.moe && M.moe.nUsed, busy = SH.busy || (st && st.opening), note = st && st.note;
   const exps = M.tensors.filter(t => /_exps/.test(t.name)).reduce((a, t) => a + t.bytes, 0);
   return `<div class="sh-form">
-      ${moe ? "" : `<p class="err">${mname()} has no experts, so it has no shelf. Open an expert model, such as Qwen4-35B-A3B.</p>`}
+      ${moe ? "" : `<p class="err">${mname()} has no experts, so it has no shelf. Open an expert model, such as ${nm("Qwen4-35B-A3B")}.</p>`}
       <label>icecore-engine's folder <input id="sh-dir" type="text" spellcheck="false" value="${esc(f.dir)}" placeholder="${esc((st && st.engine_dir_default) || "")}"></label>
       <label>slots per layer <input id="sh-n" type="number" min="1" max="512" value="${esc(String(f.slots))}"></label>
       <button class="primary" id="sh-on" ${moe && !busy ? "" : "disabled"}>${busy ? "Loading…" : "Open the shelf"}</button>
