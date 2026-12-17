@@ -3,7 +3,7 @@
 
 VIEWS.help = function () {
   const pane = newPane();
-  pane.dataset.cols = "0,0,1,1,1";
+  pane.dataset.cols = "0,0,1,1,1"; pane.classList.add("hp-room");
   pane.innerHTML = `<h1>Start here</h1>
     <p class="lead">icecore lets you look inside an AI model file on your own PC: every layer, every table, the real router picks
       and next-word scores, with real numbers only.</p>
