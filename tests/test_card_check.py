@@ -37,6 +37,7 @@ class Stub {
       File.WriteAllText(Environment.GetEnvironmentVariable("STUB_COUNT") + ".shortcut", string.Join("\n", a)); return 0; }
     if (name == "uv") { if (Array.IndexOf(a, "icecore") >= 0) Console.WriteLine("HELPER STARTED"); return 0; }
     if (name == "llama-server") { Console.Write(File.ReadAllText(Path.Combine(dir, "devices.txt"))); return 0; }
+    if (name == "nvidia-smi") { Console.WriteLine(Environment.GetEnvironmentVariable("STUB_SMI")); return 0; }
     if (name != "icecore-probe") return 0;
     if (a[0] == "help") { Console.WriteLine(how == "old" ? "{\"commands\": [\"trace\"]}" : "{\"commands\": [\"trace\", \"check\"]}"); return 0; }
     File.AppendAllText(Environment.GetEnvironmentVariable("STUB_COUNT"), "x");
@@ -192,18 +193,35 @@ def test_a_cuda_build_that_cannot_compute_gives_way_to_vulkan(ic, how, why):
     assert ic.build() == "vulkan" and ic.tests_run() == 1
 
 
-@pytest.mark.skipif(WINDOWS, reason="the start file for Windows doesn't give this hint yet")
 def test_a_driver_too_old_for_the_build_says_which_driver_would_do(ic):
     smi = "| NVIDIA-SMI 595.104.02     Driver Version: 595.104.02     CUDA Version: 13.2     |"
     out = ic.start("fail", STUB_SMI=smi)
     assert ic.build() == "vulkan", out
     need = ic.pins["llama.cpp"][SYSTEM]["cuda"]["name"].split("-cuda-")[1].split("-")[0]
     assert f"Your NVIDIA driver goes up to CUDA 13.2, and this build is made with CUDA {need}." in out, out
-    assert f"nvidia-smi shows CUDA Version {need} or higher" in out, out
+    assert f"nvidia-smi shows CUDA Version (or CUDA UMD Version) {need} or higher" in out, out
     out = ic.start("fail", STUB_SMI=smi, ICECORE_BACKEND="cuda")       # asked for CUDA: the same hint
     assert "Your NVIDIA driver goes up to CUDA 13.2" in out, out
     ic2 = ic.start("crash", STUB_SMI=smi, ICECORE_BACKEND="")          # another reason: no hint
     assert "Your NVIDIA driver goes up to" not in ic2, ic2
+
+
+def test_the_driver_hint_reads_both_kinds_of_nvidia_smi_and_never_guesses(ic):
+    def hint(smi):
+        out = ic.start("fail", STUB_SMI=smi, ICECORE_BACKEND="cuda")   # asked for CUDA: each start tests again
+        assert REASON in out, out
+        return [line.strip() for line in out.splitlines() if "goes up to" in line or "nvidia-smi shows" in line]
+
+    name = ic.pins["llama.cpp"][SYSTEM]["cuda"]["name"]
+    need = name.split("-cuda-")[1].split("-")[0]
+    major, minor = need.split(".")
+    new = "| NVIDIA-SMI 610.88                 KMD Version: 610.88        CUDA UMD Version: %s     |"
+    assert hint(new % "13.3")[0].startswith(f"Your NVIDIA driver goes up to CUDA 13.3, and this build is made with CUDA {need}.")
+    assert hint(new % "9.10")[0].startswith("Your NVIDIA driver goes up to CUDA 9.10,"), "numbers, not text: 9 is below 13"
+    for smi in (new % need, new % f"{major}.{int(minor) + 5}", new % f"{int(major) + 1}.0",     # new enough: not the reason
+                new % "N/A", new % "13", new % "13.2x", new % "", "", "NVIDIA-SMI has failed & stopped",
+                "CUDA version        : Deprecated, see \"CUDA UMD version\" instead"):
+        assert hint(smi) == [], smi
 
 
 @pytest.mark.skipif(WINDOWS, reason="on Windows only the probe's own watchdog can end a hung test (tested below)")

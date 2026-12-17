@@ -476,10 +476,38 @@ if "%CARD%"=="unknown" (
 if "%ASKED%"=="cuda" (
   call :say "  Warning: the CUDA build can't compute on your card (%%WHY%%), so models won't run on it."
   call :say "  It stays because you asked for it (ICECORE_BACKEND=cuda). To switch, start icecore with ICECORE_BACKEND=vulkan."
+  call :driver_hint
   exit /b 0
 )
 call :say "  The CUDA build sees your card but can't compute on it (%%WHY%%), so trying the Vulkan build."
+call :driver_hint
 exit /b 1
+
+rem :driver_hint   the card test says the driver is too old for this build: say which driver would do (#30)
+rem nvidia-smi shows "CUDA Version: 13.2", newer ones "CUDA UMD Version: 13.3" (seen with driver 610.88). Unless both
+rem numbers are clear and the driver's is the lower one, this says nothing: no hint is better than a wrong one.
+:driver_hint
+findstr /c:"driver is too old" "%LOGS%\card-check-why.txt" >nul 2>&1
+if errorlevel 1 exit /b 0
+setlocal EnableDelayedExpansion
+for %%v in (HAVE H1 H2 N1 N2) do set "%%v="
+for /f "delims=" %%l in ('nvidia-smi 2^>nul ^| findstr /r /c:"CUDA Version: *[0-9]" /c:"CUDA UMD Version: *[0-9]"') do if not defined HAVE set "HAVE=%%l"
+if not defined HAVE exit /b 0
+set "HAVE=!HAVE:*CUDA =!"
+set "HAVE=!HAVE:*Version:=!"
+for /f "tokens=1 delims=| " %%v in ("!HAVE!") do set "HAVE=%%v"
+for /f "tokens=1,2 delims=." %%a in ("!HAVE!") do set "H1=%%a" & set "H2=%%b"
+rem the build's number comes from the pinned name: llama-<build>-bin-win-cuda-<number>-x64.zip
+set "NEED=!PIN_CUDA_NAME:*-cuda-=!"
+for /f "delims=-" %%v in ("!NEED!") do set "NEED=%%v"
+for /f "tokens=1,2 delims=." %%a in ("!NEED!") do set "N1=%%a" & set "N2=%%b"
+for %%v in (H1 H2 N1 N2) do if not defined %%v exit /b 0
+for /f "delims=0123456789" %%x in ("!H1!!H2!!N1!!N2!") do exit /b 0
+if !H1! GTR !N1! exit /b 0
+if !H1! EQU !N1! if !H2! GEQ !N2! exit /b 0
+call :say "  Your NVIDIA driver goes up to CUDA !H1!.!H2!, and this build is made with CUDA !N1!.!N2!. With a driver whose"
+call :say "  nvidia-smi shows CUDA Version (or CUDA UMD Version) !N1!.!N2! or higher, the CUDA build can work here."
+exit /b 0
 
 rem :check_card   sets CARD (works, fails, unknown) and WHY
 rem A card being listed only means the driver knows its name. This makes the build compute something on it.
