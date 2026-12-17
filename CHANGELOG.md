@@ -8,6 +8,9 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
 ### Added
+- **Start page, in a container (Docker):** when a container may use less than the whole PC, the Start page now shows its
+  RAM limit, what is free within it, and its core limit, next to the PC's own numbers (#48). "Fits?" doesn't count
+  with that limit yet.
 - **Loading without memory mapping:** set `ICECORE_NO_MMAP=1` before starting icecore and every model is read into
   memory once instead of being mapped from its file: in Live, Follow one word, chat and the floors that run a model. A
   tester's 35B model on a 24 GB card didn't finish loading on Windows until mapping was off (#23, reported by
