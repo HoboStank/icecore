@@ -7,6 +7,11 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Added
+- **Start page, in a container (Docker):** when a container may use less than the whole PC, the Start page now shows its
+  RAM limit, what is free within it, and its core limit, next to the PC's own numbers (#48). "Fits?" doesn't count
+  with that limit yet.
+
 ### Fixed
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each

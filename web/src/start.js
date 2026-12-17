@@ -11,14 +11,14 @@ function unitFmt(k, v) {
   if (/_bytes$/.test(k)) return fmtBytes(v);
   if (/_mib$/.test(k)) return fmt(Math.round(v)) + " MiB";
   if (/pct$/.test(k)) return fmt(v) + "%";
-  if (/_c$/.test(k)) return fmt(v) + " °C";
+  if (/_c$/.test(k)) return fmt(v) + " °C"; if (k === "container_cores") return fmt(v) + (v === 1 ? " core" : " cores");
   return fmt(v);
 }
 // one measured value from the helper: {value, kind: "measured", how} or {value: null, kind: "not-available", why}
 function mval(k, x) {
   if (x && typeof x === "object" && "kind" in x) {
     if (x.kind === "not-available" || x.value === null || x.value === undefined) return na(x.why);
-    if (typeof x.value === "number" || /\d/.test(String(x.value))) return ms(unitFmt(k, x.value), x.how || "read from this machine");
+    if (typeof x.value === "number" || /\d/.test(String(x.value))) return (x.kind === "worked" ? wk : ms)(unitFmt(k, x.value), x.how || "read from this machine");
     return esc(String(x.value));
   }
   return null;
@@ -26,8 +26,8 @@ function mval(k, x) {
 function machineRows(obj, depth = 0) {
   let out = "";
   for (const [k, x] of Object.entries(obj || {})) {
-    if (["llama_dir_found", "ok", "errors"].includes(k)) continue;
-    const leaf = mval(k, x);
+    if (["llama_dir_found", "ok", "errors"].includes(k) || k.startsWith("container_")) continue;
+    const own = mval(k, x), leaf = own === null ? null : own + inContainer(obj, k);
     if (leaf !== null) { out += `<div>${esc(pretty(k))}</div><div>${leaf}</div>`; continue; }
     if (Array.isArray(x)) {
       x.forEach((g, i) => { out += `<div style="grid-column:1/-1;margin-top:4px;color:var(--ink);font-weight:600" data-nonum="label">${esc(pretty(k))} ${x.length > 1 ? "#" + (i + 1) : ""}</div>` + machineRows(g, depth + 1); });
@@ -132,4 +132,12 @@ function runFit(id) {
   row.firstElementChild.innerHTML = `<span class="dim">Asking llama.cpp's fit calculator…</span>`;
   API.post("/api/fit", { id }).then(j => pollJob(j)).then(f => { row.firstElementChild.innerHTML = fitText(f); fitSoon(); })
     .catch(e => { row.firstElementChild.innerHTML = `<span class="err">${esc(e.message)}</span>`; });
+}
+// In a container (Docker) that may use less than the whole PC, the helper adds what it may use. It goes beside the PC's own
+// number, on the same line, so the page stays as tall as it was.
+const IN_CONTAINER = { logical_cores: ["container_cores", "limit for this container"],
+  total_bytes: ["container_limit_bytes", "limit for this container"], free_bytes: ["container_free_bytes", "free in this container"] };
+function inContainer(part, k) {
+  const [key, words] = IN_CONTAINER[k] || [];
+  return part[key] ? ` · ${words}: ${mval(key, part[key])}` : "";
 }
