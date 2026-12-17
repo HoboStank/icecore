@@ -19,6 +19,9 @@ details further down are the plan as it was read on 9 Dec, kept as written.
 same open model on the same task, replayed call by call from the Harness Leaderboard's public runs. Floor 10's room can
 turn the adapter past full strength, to double.
 
+**Update for 1.4.0 (Dec 2026):** floor 2 has a second view, the shelf: icecore-engine's expert cache, drawn while it
+writes. It needs an icecore-engine build with `GET /moe-cache`, which no icecore-engine release has yet.
+
 ## Three rules
 
 1. **One trace runs through every floor.** One prompt, followed all the way up. Every floor adds its own view of that
