@@ -292,3 +292,29 @@ def test_every_tensor_is_where_the_plan_says_on_a_stand_in_card(tiny, monkeypatc
     assert gpu[0]["tensors"] == len(names) - len(want) - 1
     moved = dict(re.findall(r"tensor (\S+) \(.*?\) buffer type overridden to (\S+)", log))
     assert set(moved) == set(want) and all(v.startswith("CPU") for v in moved.values())
+
+
+def places(d):
+    return {p["name"] for p in d["weights_on"]["places"]}
+
+
+def test_no_mmap_reads_the_file_into_memory_and_answers_the_same(tiny, monkeypatch):
+    """#23: ICECORE_NO_MMAP=1 loads the model with llama.cpp's load mode "none" instead of mapping its file."""
+    mapped = probe.trace(tiny, "one two ice core", ngl=0, check=False)
+    monkeypatch.setenv("ICECORE_NO_MMAP", "1")
+    read = probe.trace(tiny, "one two ice core", ngl=0, check=False)
+    assert mapped["settings"]["load_mode"] == "auto" and "CPU_Mapped" in places(mapped)
+    assert read["settings"]["load_mode"] == "none" and "CPU_Mapped" not in places(read)
+    assert read["next"] == mapped["next"] and read["layers"] == mapped["layers"]
+
+
+def test_live_takes_the_load_mode_too(tiny):
+    ev = live(tiny, [{"prompt": "one two", "max": 4}], "-ngl", "0", "--load-mode", "none")
+    assert ev[0]["event"] == "ready" and ev[0]["settings"]["load_mode"] == "none"
+    assert "CPU_Mapped" not in {p["name"] for p in ev[0]["weights_on"]["places"]}
+
+
+def test_a_bad_load_mode_gets_a_plain_message(tiny):
+    """llama.cpp's own reader stops the program on a name it doesn't know, so the probe checks it first."""
+    with pytest.raises(probe.ProbeError, match="--load-mode takes auto, none, mmap"):
+        probe.run(["trace", "-m", tiny, "-p", "one", "--load-mode", "sometimes"])
