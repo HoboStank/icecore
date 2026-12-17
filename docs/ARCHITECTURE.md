@@ -18,8 +18,8 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
   dequant.py    decode real rows / blocks of a tensor (byte-exact against the gguf package)
   classify.py   model / vision helper / MTP draft / imatrix / LoRA adapter, from the header
   finder.py     finds GGUF files: Ollama store, LM Studio, Hugging Face cache, Downloads, user-added paths
-  machine.py    OS, CPU, RAM, disk; cards from `llama-server --list-devices`; NVML (NVIDIA only) for busy/temp;
-                cards with the same name are matched to NVML by PCI bus id (`icecore-probe devices`)
+  machine.py    OS, CPU, RAM, a container's limits (cgroup v2), disk; cards from `llama-server --list-devices`; NVML (NVIDIA
+                only) for busy/temp; cards with the same name are matched to NVML by PCI bus id (`icecore-probe devices`)
   fit.py        what fits, from llama.cpp's own `llama-fit-params`; `fit_now` also counts the card memory other
                 programs hold (NVML, by bus id)
   runner.py     starts/stops llama-server on 127.0.0.1 (floor 2's shelf, and tools/check_fit_load.py);
@@ -62,7 +62,7 @@ def classify(gf) -> dict  # {"kind": "model"|"vision-helper"|"mtp-draft"|"imatri
 # finder.py
 def find_models(extra_paths=()) -> dict  # {"models": [...], "helpers": [...], "unmatched_helpers": [...]}
 # machine.py
-def read_machine(llama_dir=None) -> dict  # every value: {"value": v, "kind": "measured", "how": "..."} or
+def read_machine(llama_dir=None) -> dict  # every value: {"value": v, "kind": "measured" or "worked", "how": "..."} or
                                           # {"value": None, "kind": "not-available", "why": "..."}
 ```
 

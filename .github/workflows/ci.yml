@@ -141,6 +141,51 @@ jobs:
           name: start-linux-proof
           path: ${{ runner.temp }}/proof
 
+  # A plain Ubuntu has no libgomp1, which every llama.cpp build needs; GitHub's own runners have it, so only this job can
+  # see that (#45). First the script must stop and say what to type, then, with the library there, it must work.
+  start-linux-plain:
+    name: start script, plain Ubuntu 24.04 (no libgomp1)
+    needs: files
+    if: needs.files.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: build the pages
+        run: uv run --no-project --python 3.12 python tools/build.py
+      - name: first run without libgomp1, then with it
+        run: |
+          docker run --rm -i -v "$GITHUB_WORKSPACE:/src:ro" ubuntu:24.04 bash -s <<'EOF'
+          set -eu
+          (apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates) </dev/null >/dev/null
+          if ldconfig -p | grep libgomp; then echo "this Ubuntu has libgomp already, so this job tests nothing"; exit 1; fi
+          useradd -m tester
+          cat >/tmp/start.sh <<'START'
+          export ICECORE_SOURCE=/src ICECORE_NO_SHORTCUT=1
+          cd && exec bash /src/icecore-linux.sh </dev/null
+          START
+          rc=0; su tester -c "bash /tmp/start.sh" </dev/null >/tmp/first.txt 2>&1 || rc=$?
+          echo "----- without libgomp1 (exit code $rc) -----"; cat /tmp/first.txt
+          [ "$rc" = 1 ]
+          grep -q "the library libgomp.so.1 is not installed on this Linux" /tmp/first.txt
+          grep -q "^    sudo apt update && sudo apt install libgomp1$" /tmp/first.txt
+          if grep -E "found no card|is ready\.$" /tmp/first.txt | grep -v Python; then echo "it blamed the card, or called it ready"; exit 1; fi
+
+          apt-get install -y -qq libgomp1 </dev/null >/dev/null
+          su tester -c "bash /tmp/start.sh" >/tmp/second.txt 2>&1 &
+          url=""
+          for i in $(seq 1 150); do
+            url=$(grep -o 'http://127\.0\.0\.1:[0-9]*/' /tmp/second.txt | head -1 || true)
+            if [ -n "$url" ] && curl -sf "${url}api/health" >/tmp/health.json; then break; fi
+            sleep 2
+          done
+          echo "----- with libgomp1 -----"; cat /tmp/second.txt; cat /tmp/health.json; echo
+          home=/home/tester/.local/share/icecore
+          grep -q " cpu$" $home/llama/icecore-build.txt
+          $home/llama/llama-server --version
+          EOF
+
   start-windows:
     name: start script, Windows, no card (Vulkan check then CPU)
     needs: files

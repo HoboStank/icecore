@@ -45,8 +45,8 @@ def test_every_value_has_its_kind():
     leaves = list(_leaves({k: v for k, v in m.items() if k != "when"}))
     assert len(leaves) >= 8
     for path, v in leaves:
-        assert v["kind"] in ("measured", "not-available"), path
-        if v["kind"] == "measured":
+        assert v["kind"] in ("measured", "worked", "not-available"), path
+        if v["kind"] != "not-available":
             assert v["how"] and v["value"] is not None, path
         else:
             assert v["value"] is None and v["why"], path
@@ -174,3 +174,79 @@ def test_one_card_is_matched_by_name_and_nothing_extra_runs(monkeypatch):
     devs.append(("Vulkan1", "AMD Radeon(TM) Graphics"))
     got, asked = read(monkeypatch, devs, nvml(A, name="NVIDIA GeForce RTX 5090"), AssertionError("must not be asked"))
     assert got == {"CUDA0": (0, "name"), "Vulkan1": (None, None)} and asked == 0
+
+
+# ---- a container's own limits (made-up cgroup v2 files: no Docker needed, and the same on Windows) ----
+GB = 1000 ** 3
+
+
+def in_container(tmp_path, files, total=338 * GB, free=300 * GB, cores=80):
+    """What the Start page gets on a PC with this much RAM and these cores, inside a container with these files."""
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="ascii")
+    cpu = {"logical_cores": machine.measured(cores, "test")}
+    ram = {"total_bytes": machine.measured(total, "test", "bytes"),
+           "free_bytes": machine.measured(free, "test", "bytes") if free else machine.not_available("test")}
+    before = {**cpu, **ram}
+    machine.add_container_limits(cpu, ram, str(tmp_path))
+    after = {**cpu, **ram}
+    assert {k: after[k] for k in before} == before       # the PC's own numbers stay as they were
+    return {k: v for k, v in after.items() if k not in before}
+
+
+def test_container_limits_are_added(tmp_path):
+    got = in_container(tmp_path, {"memory.max": f"{39 * GB}\n", "memory.current": f"{10 * GB}\n", "cpu.max": "800000 100000\n",
+                                  "memory.stat": f"anon {6 * GB}\nfile {4 * GB}\ninactive_file {3 * GB}\nactive_file {GB}\n"})
+    assert {k: (v["value"], v["kind"]) for k, v in got.items()} == {
+        "container_cores": (8, "worked"), "container_limit_bytes": (39 * GB, "measured"),
+        "container_free_bytes": (32 * GB, "worked")}
+    assert "/sys/fs/cgroup/memory.max" in got["container_limit_bytes"]["how"]
+    assert "800000 / 100000" in got["container_cores"]["how"]
+    assert f"{39 * GB} - {10 * GB} + {3 * GB}" in got["container_free_bytes"]["how"]
+
+
+@pytest.mark.parametrize("files", [
+    {},                                                                     # a PC outside a container
+    {"memory.max": "max\n", "cpu.max": "max 100000\n"},                     # a container without limits
+    {"memory.max": f"{338 * GB}\n", "cpu.max": "8000000 100000\n"},         # exactly what the PC has
+    {"memory.max": f"{999 * GB}\n", "cpu.max": "9000000 100000\n"},         # more than the PC has
+    {"memory.max": "", "cpu.max": "\n"}, {"memory.max": "what?\n", "cpu.max": "1 2 3\n"},
+    {"cpu.max": "100000 0\n", "memory.max": "0\n"}], ids=["no files", "max", "same", "above", "empty", "unreadable", "zero"])
+def test_no_container_limit_changes_nothing(tmp_path, files):
+    assert in_container(tmp_path, {"memory.current": "1000\n", "memory.stat": "inactive_file 10\n", **files}) == {}
+
+
+@pytest.mark.parametrize("text, cores", [("250000 100000", 2.5), ("50000 100000", 0.5), ("100000 100000", 1),
+                                         ("33333 100000", 0.333), ("1000 1000000", 0.001)])
+def test_container_cores_need_not_be_whole(tmp_path, text, cores):
+    got = in_container(tmp_path, {"cpu.max": text + "\n"})
+    assert list(got) == ["container_cores"] and got["container_cores"]["value"] == cores
+
+
+def test_container_free_memory(tmp_path):
+    files = {"memory.max": f"{39 * GB}\n", "memory.current": f"{10 * GB}\n", "memory.stat": "inactive_file 0\n"}
+    free = lambda files, **pc: in_container(tmp_path, files, **pc).get("container_free_bytes", {}).get("value")  # noqa: E731
+    assert free(files) == 29 * GB
+    assert free(files, free=5 * GB) == 5 * GB            # the PC itself has less left than the limit allows
+    assert free(files, free=None) == 29 * GB             # /proc/meminfo without MemAvailable
+    assert free({**files, "memory.current": f"{40 * GB}\n"}) == 0
+    (tmp_path / "memory.stat").unlink()
+    del files["memory.stat"]
+    assert list(in_container(tmp_path, files)) == ["container_limit_bytes"]       # the limit alone, no guess at the rest
+
+
+def test_container_limits_only_on_linux(tmp_path, monkeypatch):
+    (tmp_path / "memory.max").write_text("1000\n", encoding="ascii")
+    monkeypatch.setattr(machine, "CGROUP", str(tmp_path))
+    for system, added in (("win32", False), ("darwin", False), ("linux", True)):
+        monkeypatch.setattr(machine.sys, "platform", system)
+        ram = {"total_bytes": machine.measured(GB, "test"), "free_bytes": machine.measured(GB, "test")}
+        machine.add_container_limits({"logical_cores": machine.measured(8, "test")}, ram)
+        assert ("container_limit_bytes" in ram) is added, system
+
+
+def test_start_page_names_the_container_numbers():
+    with open(os.path.join(ROOT, "web", "src", "start.js"), encoding="utf-8") as fh:
+        page = fh.read()
+    for k in ("container_cores", "container_limit_bytes", "container_free_bytes"):
+        assert f'["{k}", "' in page, k

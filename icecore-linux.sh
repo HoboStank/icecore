@@ -3,7 +3,7 @@
 # First run: sets up one folder (~/.local/share/icecore, or ICECORE_HOME) with uv, the icecore helper and the
 # official llama.cpp build for your card, then starts icecore and opens it in your browser (or prints the address
 # when there is no screen). Later runs only start it. No root needed. To uninstall, delete that folder.
-# Needs: curl or wget, sha256sum, tar (all standard).
+# Needs: curl or wget, sha256sum, tar (all standard), and libgomp for llama.cpp (the script says so if it's missing).
 #
 # Options (for testing):  --no-browser               don't open the browser (or ICECORE_NO_BROWSER=1)
 #                         --check-file FILE SHA256   only run the sha256 check on FILE (wrong = file deleted)
@@ -174,6 +174,66 @@ fetch() {  # fetch KEY DEST: download PIN_<KEY>_URL, check PIN_<KEY>_SHA, unpack
     return 0
 }
 
+starts() {  # 0 = the llama.cpp build in $LLAMA starts here; 1 = it doesn't, and FAIL_HINT says what to do (#45)
+    local rc first                      # MISSING is the library this Linux lacks, or empty when that isn't the reason
+    MISSING=""
+    ("$LLAMA/llama-server" --version; exit $?) >"$LOGS/starts.txt" 2>&1
+    rc=$?
+    [ "$rc" = "0" ] && return 0
+    echo "$(date +%H:%M:%S) llama-server --version: exit code $rc" >>"$LOG"
+    cat "$LOGS/starts.txt" >>"$LOG"
+    MISSING=$(sed -n 's/.*error while loading shared libraries: \([^:]*\): cannot open.*/\1/p' "$LOGS/starts.txt" | head -n 1)
+    case "$MISSING" in libggml*|libllama*|libmtmd*) MISSING="" ;; esac   # llama.cpp's own: the build is damaged
+    if [ -n "$MISSING" ]; then
+        FAIL_HINT="$(library_hint "$MISSING")"$'\n'
+    else
+        first=$(grep -m 1 . "$LOGS/starts.txt")
+        FAIL_HINT="llama.cpp itself does not start on this PC (${first:-it said nothing, exit code $rc}). Please report it with the log: https://github.com/HoboStank/icecore/issues"
+    fi
+    return 1
+}
+
+library_hint() {  # library_hint LIBRARY: what to type to get it. Package names checked on each distribution's own site
+    local get="" root="sudo "
+    [ "$(id -u)" = "0" ] && root=""     # in a container you often are root, and there is no sudo
+    if [ "$1" = "libgomp.so.1" ]; then
+        if command -v apt-get >/dev/null 2>&1; then get="${root}apt update && ${root}apt install libgomp1"   # Debian, Ubuntu, Mint
+        elif command -v zypper >/dev/null 2>&1; then get="${root}zypper install libgomp1"                    # openSUSE
+        elif command -v dnf >/dev/null 2>&1; then get="${root}dnf install libgomp"                           # Fedora
+        elif command -v pacman >/dev/null 2>&1; then get="${root}pacman -S libgomp"                          # Arch
+        fi
+    fi
+    if [ -n "$get" ]; then
+        printf 'install the missing library. Type this line and press Enter:\n\n    %s\n\nThen start icecore again:\n\n    bash %q\n' "$get" "$0"
+    else
+        printf 'install the package of your Linux that has %s in it, then start icecore again:\n\n    bash %q\n' "$1" "$0"
+    fi
+}
+
+say_missing() {
+    say "  llama.cpp can't start: the library $MISSING is not installed on this Linux, and every llama.cpp build needs it."
+    say "  This says nothing about your graphics card or its driver: they have not been tested yet."
+}
+
+unpack() {  # unpack BACKEND: get that build into $LLAMA, unless an earlier start already did, and start it once
+    if [ "$(cat "$LLAMA/icecore-unpacked.txt" 2>/dev/null)" = "$PIN_LLAMA_BUILD $1" ]; then
+        say "  The $1 build was already downloaded."
+    else
+        rm -rf -- "$LLAMA"
+        case "$1" in
+            cuda) fetch CUDA "$LLAMA" && fetch CUDART "$LLAMA" || return 1 ;;
+            vulkan) fetch VULKAN "$LLAMA" || return 1 ;;
+            cpu) fetch CPU "$LLAMA" || return 1 ;;
+        esac
+        if [ ! -x "$LLAMA/llama-server" ]; then FAIL_HINT="llama-server was not in the llama.cpp download."; return 1; fi
+        echo "$PIN_LLAMA_BUILD $1" >"$LLAMA/icecore-unpacked.txt"
+    fi
+    starts && return 0
+    # every build starts the same way, so another one would not help
+    if [ -n "$MISSING" ]; then say_missing; else rm -f -- "$LLAMA/icecore-unpacked.txt"; fi
+    return 1
+}
+
 devices() {  # devices KIND: 0 when llama-server --list-devices shows a KIND0 device
     "$LLAMA/llama-server" --list-devices >"$LOGS/devices.txt" 2>&1
     cat "$LOGS/devices.txt" >>"$LOG"
@@ -262,10 +322,8 @@ check_cuda() {  # 0 = use the CUDA build; 1 = it can't compute on the card, so u
 
 install_llama() {  # install_llama BACKEND: set up that build in $LLAMA, or the next one that works here
     BACKEND=$1
-    rm -rf -- "$LLAMA"
     if [ "$BACKEND" = "cuda" ]; then
-        fetch CUDA "$LLAMA" || return 1
-        fetch CUDART "$LLAMA" || return 1
+        unpack cuda || return 1
         if devices CUDA; then
             check_cuda || BACKEND=vulkan
         elif [ "$ASKED" = "cuda" ]; then
@@ -277,17 +335,17 @@ install_llama() {  # install_llama BACKEND: set up that build in $LLAMA, or the 
         [ "$BACKEND" = "cuda" ] || rm -rf -- "$LLAMA"
     fi
     if [ "$BACKEND" = "vulkan" ]; then
-        fetch VULKAN "$LLAMA" || return 1
+        unpack vulkan || return 1
         if ! devices Vulkan; then
             say "  The Vulkan build found no card, so using the CPU build."
             rm -rf -- "$LLAMA"; BACKEND=cpu
         fi
     fi
     if [ "$BACKEND" = "cpu" ]; then
-        fetch CPU "$LLAMA" || return 1
+        unpack cpu || return 1
     fi
-    if [ ! -x "$LLAMA/llama-server" ]; then FAIL_HINT="llama-server was not in the llama.cpp download."; return 1; fi
     [ -n "$ASKED" ] && echo "$ASKED" >"$LLAMA/icecore-asked.txt"
+    date >"$LLAMA/icecore-started.txt"   # remembered: this build was chosen by programs that really ran
     echo "$PIN_LLAMA_BUILD $BACKEND" >"$LLAMA/icecore-build.txt"
     say "  llama.cpp $PIN_LLAMA_BUILD ($BACKEND) is ready."
 }
@@ -305,6 +363,23 @@ switch_llama() {  # switch_llama BACKEND: replace a working folder; if that fail
         say "  The $INSTALLED build is back in place, and icecore starts with it. The next start tries again."
         FAIL_HINT=""
     fi
+}
+
+choose() {  # WANT = the build to try first on this PC
+    WANT=$ASKED
+    [ -n "$WANT" ] && return
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
+        WANT=cuda
+    else
+        say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
+        WANT=vulkan
+    fi
+}
+
+chosen_blind() {  # 1.3.0 and older took a build that could not start for "no card" and ended on the CPU build (#45)
+    [ ! -f "$LLAMA/icecore-started.txt" ] && [ "$INSTALLED" != "cuda" ] && [ -z "$ASKED" ] \
+        && [ ! -f "$LLAMA/icecore-asked.txt" ] && grep -q "llama-server: error while loading shared libraries" "$LOG"
 }
 
 # ---------- step 1: uv ----------
@@ -386,25 +461,28 @@ if [ -d "$LLAMA.old" ]; then
 fi
 if [ -f "$LLAMA/icecore-build.txt" ] && [ -x "$LLAMA/llama-server" ]; then
     INSTALLED=$(cut -d' ' -f2 "$LLAMA/icecore-build.txt")
-    if [ -n "$ASKED" ] && [ "$ASKED" != "$INSTALLED" ] && [ "$ASKED" != "$(cat "$LLAMA/icecore-asked.txt" 2>/dev/null)" ]; then
+    if ! starts; then
+        if [ -n "$MISSING" ]; then say_missing; failed; fi
+        say "  The $INSTALLED build that is set up does not start any more, so setting up llama.cpp again."
+        FAIL_HINT=""
+        rm -rf -- "$LLAMA"
+        choose
+        install_llama "$WANT" || failed
+    elif [ -n "$ASKED" ] && [ "$ASKED" != "$INSTALLED" ] && [ "$ASKED" != "$(cat "$LLAMA/icecore-asked.txt" 2>/dev/null)" ]; then
         say "  The $INSTALLED build is set up, but you asked for $ASKED (ICECORE_BACKEND), so switching."
         switch_llama "$ASKED"
+    elif chosen_blind; then
+        say "  The $INSTALLED build was chosen when llama.cpp could not start on this PC. Now it can, so choosing again."
+        choose
+        switch_llama "$WANT"
     elif [ "$INSTALLED" = "cuda" ] && [ ! -f "$LLAMA/icecore-card-check.txt" ] && ! check_cuda; then
         switch_llama vulkan
     else
+        [ -f "$LLAMA/icecore-started.txt" ] || date >"$LLAMA/icecore-started.txt"
         say "  llama.cpp is already set up."
     fi
 else
-    WANT=$ASKED
-    if [ -z "$WANT" ]; then
-        if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
-            say "  An NVIDIA card answered (nvidia-smi), so this is the CUDA build plus its runtime."
-            WANT=cuda
-        else
-            say "  No NVIDIA card answered (nvidia-smi), so trying the Vulkan build."
-            WANT=vulkan
-        fi
-    fi
+    choose
     install_llama "$WANT" || failed
 fi
 

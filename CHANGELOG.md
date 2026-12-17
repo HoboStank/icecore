@@ -15,6 +15,9 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   The slots and the counters are the engine's own, from its new `GET /moe-cache`. No icecore-engine release has that
   yet (0.1.0 to 0.1.2 don't): it needs a build of its `icecore` branch for now, and the room says so before it loads
   anything. The shelf closes by itself 10 minutes after you leave the room.
+- **Start page, in a container (Docker):** when a container may use less than the whole PC, the Start page now shows its
+  RAM limit, what is free within it, and its core limit, next to the PC's own numbers (#48). "Fits?" doesn't count
+  with that limit yet.
 - **Loading without memory mapping:** set `ICECORE_NO_MMAP=1` before starting icecore and every model is read into
   memory once instead of being mapped from its file: in Live, Follow one word, chat and the floors that run a model. A
   tester's 35B model on a 24 GB card didn't finish loading on Windows until mapping was off (#23, reported by
@@ -30,6 +33,17 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
 - **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
+- **Start file, Linux:** on a Linux without the OpenMP library (`libgomp1` on Debian and Ubuntu) no llama.cpp build can
+  start. The script took that for "no card", blamed the driver and called a CPU build ready that could not start. It now
+  starts each build once, names the missing library, shows the line to type, and stops. After you install it, the next
+  start goes on without a second download. A CPU build that an older script chose this way is chosen again (#45).
+- **Live and "Fits?":** when llama.cpp's fit calculator can't start, crashes or can't read the model file, the message
+  now says so and why (like "could not start: error while loading shared libraries: libgomp.so.1"). Before, it said that
+  no settings fit and to close other programs. That advice now shows only when the model really doesn't fit (#46).
+
+### Changed
+- **README:** the tested list has the 1.3.0 speeds on an 8 GB Quadro RTX 4000 (#3, measured by RayJoeMan), and says that
+  older NVIDIA cards the CUDA build can't run on move to Vulkan by themselves (#4, #30, #42).
 
 ## [1.3.0] - 2026-12-12
 
