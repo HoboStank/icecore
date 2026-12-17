@@ -22,6 +22,9 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
 - **Small screens:** the dice tray, Start here and the tapes fit a 1366x768 laptop again without scrolling, also with
   the wider fonts many Linux systems have. The tapes were too tall on Windows too, once a tape was downloaded (#47).
+- **Live and "Fits?":** when llama.cpp's fit calculator can't start, crashes or can't read the model file, the message
+  now says so and why (like "could not start: error while loading shared libraries: libgomp.so.1"). Before, it said that
+  no settings fit and to close other programs. That advice now shows only when the model really doesn't fit (#46).
 
 ## [1.3.0] - 2026-12-12
 
