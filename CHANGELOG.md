@@ -20,6 +20,10 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).
 - **Start file, Linux:** when the card test says the NVIDIA driver is too old for the CUDA build, it now says which
   driver would do: one whose `nvidia-smi` shows the build's CUDA version or higher (#30).
+- **Start file, Linux:** on a Linux without the OpenMP library (`libgomp1` on Debian and Ubuntu) no llama.cpp build can
+  start. The script took that for "no card", blamed the driver and called a CPU build ready that could not start. It now
+  starts each build once, names the missing library, shows the line to type, and stops. After you install it, the next
+  start goes on without a second download. A CPU build that an older script chose this way is chosen again (#45).
 - **Live and "Fits?":** when llama.cpp's fit calculator can't start, crashes or can't read the model file, the message
   now says so and why (like "could not start: error while loading shared libraries: libgomp.so.1"). Before, it said that
   no settings fit and to close other programs. That advice now shows only when the model really doesn't fit (#46).
