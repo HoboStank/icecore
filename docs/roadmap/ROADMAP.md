@@ -118,7 +118,7 @@ Already there:
 - The shelf (Dec 17): the engine hands out its cache as JSON, every slot's expert, age and class and the hit and miss
   counters ([`state_json`](https://github.com/HoboStank/icecore-engine/blob/dd05ffdf5971b8ac80aa34f5c2bffa830d762165/src/llama-moe-cache.cpp#L1060-L1195), llama-server
   `GET /moe-cache`), and the floor 2 room draws it live while the engine writes:
-  [`shelf.py#L55-L60`](../../helper/icecore/shelf.py#L55-L60) starts the engine with its own command.
+  [`shelf.py#L42-L47`](../../helper/icecore/shelf.py#L42-L47) starts the engine with its own command.
 
 Missing:
 - No page shows which tables sit on the card and which in RAM. The fit rows are totals per device.
@@ -231,7 +231,7 @@ Already there:
   [`icecore-probe.cpp#L1354`](../../probe/icecore-probe.cpp#L1354), the helper's side
   [`live.py#L106`](../../helper/icecore/live.py#L106), the API [`api.py#L201-L231`](../../helper/icecore/api.py#L201-L231).
 - Measured writing speed, Live off and on: [`live.py#L430-L458`](../../helper/icecore/live.py#L430-L458).
-- `llama-server` start and stop, today only for a check tool: [`runner.py#L53`](../../helper/icecore/runner.py#L53).
+- `llama-server` start and stop, for floor 2's shelf and a check tool: [`runner.py#L54`](../../helper/icecore/runner.py#L54).
 - In icecore-engine: guessing ahead with an MTP helper file (speculative decoding), measured 304 against 219 words a
   second: [`MORE.md#guessing-ahead-mtp`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/experimental/MORE.md#guessing-ahead-mtp).
   icecore already recognises those helper files ([`classify.py#L4-L6`](../../helper/icecore/classify.py#L4-L6)).

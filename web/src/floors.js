@@ -54,7 +54,7 @@ const FLOORS = [
       ["Live starts with the fit calculator's settings", "helper/icecore/live.py#L76"],
       ["The engine's expert cache: each layer's lookup (icecore-engine)", "src/llama-moe-cache.cpp#L1490-L1573"],
       ["The cache's shelf, handed out as JSON (icecore-engine)", "src/llama-moe-cache.cpp#L1060-L1195"],
-      ["The shelf, watched while it writes", "helper/icecore/shelf.py#L55-L60"]],
+      ["The shelf, watched while it writes", "helper/icecore/shelf.py#L42-L47"]],
     next: ["The shelf's hits and misses lit on Live's plates too: on the card, or fetched",
       "How fast the cellar is: the measured trip time per word (with the machine floor's memory road)"] },
   { n: 3, name: "Prompt and chat template", short: "Template", an: "the envelope your letter goes in", state: "partly",

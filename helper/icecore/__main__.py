@@ -4,6 +4,7 @@ Serves the pages and a JSON API on 127.0.0.1 only (never on the network), then o
 """
 import argparse
 import os
+import signal
 import sys
 import webbrowser
 
@@ -31,6 +32,7 @@ def main(argv=None):
     print(f"icecore {__version__} is running at {url}  (close this window to stop it)", flush=True)
     if not a.no_browser:
         webbrowser.open(url)
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # a clean exit, so a loaded model stops too
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

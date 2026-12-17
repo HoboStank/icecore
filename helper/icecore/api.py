@@ -211,7 +211,7 @@ def register(app):
     app.route("POST", "/api/fit", fit_job)
 
     # (The old Live page's chat server routes, /api/live/start|stop|status|chat|metrics, went with that page in Live
-    # step 5: Live is the switch on Explore now. runner.py stays for tools/check_fit_load.py.)
+    # step 5: Live is the switch on Explore now. runner.py stays for floor 2's shelf and tools/check_fit_load.py.)
 
     # ---- Live mode: the Live switch on Explore (icecore-probe live; see live.py) ----
     def live_on(q, b):
@@ -219,8 +219,8 @@ def register(app):
         args = b.get("args") if isinstance(b.get("args"), dict) else None
 
         def go(prog):
-            runner.stop()         # one model on the card at a time
-            return live_engine.on(p, llama_dir(), args=args)
+            # one model on the card at a time: switch() closes the shelf first, and keeps it closed while Live loads
+            return shelf_engine.switch(lambda: live_engine.on(p, llama_dir(), args=args))
         return jobs.start("live-on", go)
     app.route("POST", "/api/live/on", live_on)
     app.route("POST", "/api/live/off", lambda q, b: live_engine.off())
@@ -451,8 +451,10 @@ def register(app):
         p = path_of(b)
 
         def go(prog):
-            live_engine.off()     # one model on the card at a time
-            return shelf_engine.on(p, b.get("engine_dir") or None, b.get("slots", shelf.SLOTS_DEFAULT))
+            live_engine.off()     # also stops a Live that is still loading, so the locks below come free
+            with shelf_engine.card, live_engine.on_lock:   # no Live, trace or eval starts while the shelf loads
+                live_engine.off()
+                return shelf_engine.on(p, b.get("engine_dir") or None, b.get("slots", shelf.SLOTS_DEFAULT))
         return jobs.start("shelf-on", go)
     app.route("POST", "/api/shelf/on", shelf_on)
     app.route("POST", "/api/shelf/off", lambda q, b: shelf_engine.off())
