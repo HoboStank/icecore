@@ -22,7 +22,9 @@ helper/icecore/                         the helper (Python, serves on 127.0.0.1 
                 only) for busy/temp; cards with the same name are matched to NVML by PCI bus id (`icecore-probe devices`)
   fit.py        what fits, from llama.cpp's own `llama-fit-params`; `fit_now` also counts the card memory other
                 programs hold (NVML, by bus id)
-  runner.py     starts/stops llama-server on 127.0.0.1 (now only for tools/check_fit_load.py)
+  runner.py     starts/stops llama-server on 127.0.0.1 (floor 2's shelf, and tools/check_fit_load.py);
+                the server stops when the helper does
+  shelf.py      floor 2's shelf: runs icecore-engine's llama-server and passes on its GET /moe-cache; closes when left
   live.py       Live mode's engine: one `icecore-probe live` while Live is on; streams, keeps answers, both speeds
   probe.py      runs icecore-probe (version, devices, tokenize, chat, eval, roads, trace, weights, lora)
   diff.py       Your project: a fine-tune compared with its starting model, table by table; a LoRA adapter's targets
@@ -109,8 +111,9 @@ Windows `%LOCALAPPDATA%\icecore`, Linux `~/.local/share/icecore`; override with 
 ```
 
 ## Live mode's engine (helper/icecore/live.py)
-One `icecore-probe live` process while Live is switched on, none while it is off. Switching Live on stops any
-llama-server that `runner.py` started, so the two never share the card. Live has no page of its own since Live step
+One `icecore-probe live` process while Live is switched on, none while it is off. Switching Live on closes
+floor 2's shelf (`shelf.py`, the llama-server that `runner.py` started) and the other way round, one load at a time, so
+the two never share the card. Live has no page of its own since Live step
 5: the old `#/live` address (old links) opens Explore's whole model and switches Live on, without adding a back-button
 entry; without the helper it says what Live needs.
 ```
