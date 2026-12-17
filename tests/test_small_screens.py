@@ -62,3 +62,11 @@ def test_dice_help_and_tapes_fit_a_small_laptop(helper, wide):
     assert res, "the walk did not finish"
     assert [f["route"] for f in res["fit"]] == ["#/dice", "#/help", "#/tapes"]
     assert {f["route"]: f["over"] for f in res["fit"] if f["over"]} == {}
+
+
+def test_every_number_before_the_tape_is_downloaded_says_its_kind(helper, tmp_path):
+    """The "2.0" of the licence's name once had no mark; the audit only sees that page when the tape isn't there."""
+    os.rename(tmp_path / "data" / "replay", tmp_path / "data" / "elsewhere")
+    res = audit(BROWSER, f"{helper}?only=tapes#/start", (1366, 768))
+    assert res, "the walk did not finish"
+    assert res["problems"] == [] and res["fit"][0]["over"] == []

@@ -58,7 +58,7 @@ function tapeIntro(el, p) {
       <p>Task ${nm(esc(p.task))} from ${nm(esc(p.benchmark))}, model ${nm(esc(p.model))},
         ${wk(fmt(p.trials.length), "runs in this tape: " + p.trials.map(t => t.harness + " try " + t.attempt).join(", "))} runs.
         The download is ${wk(fmtBytes(p.bytes), how)}, from the board's public bucket
-        (<a href="${esc(p.board)}" target="_blank" rel="noopener">Harness Leaderboard</a>, Apache-2.0 licence).</p>
+        (<a href="${esc(p.board)}" target="_blank" rel="noopener">Harness Leaderboard</a>, <span data-nonum="name">Apache-2.0</span> licence).</p>
       <p class="dim">icecore goes online only for this download, and the connection log on the Start page lists it. The files
         stay on this PC; nothing is sent anywhere.</p>
       <div class="btns"><button class="btn primary" id="tape-get">Download the tape</button><span id="tape-prog" class="dim"></span></div>
