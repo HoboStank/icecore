@@ -149,7 +149,7 @@ static std::string jnum(double v, int digits = 9) {
 
 struct args_t {
     std::string cmd, model, prompt, file, out, tensor, rows, llama_dir, fa = "auto", split = "server", observe = "router,out";
-    std::string backend, why, ot, type;
+    std::string backend, why, ot, type, load_mode = "auto";   // load_mode: as llama.cpp's own --load-mode (#23)
     int mib = 512;
     int ngl = 99, top = 10, n_ctx = 2048, n_batch = 512, n_ubatch = 512, threads = 0, n_cpu_moe = 0, seconds = 120;
     bool chat = false, no_bos = false, no_parse_special = false, no_escape = false, verbose = false;
@@ -221,14 +221,14 @@ static args_t parse_args(const std::vector<std::string> & a) {
         else if (o == "--split") r.split = val();
         else if (o == "--observe") { r.observe = val(); r.observe_set = true; }
         else if (o == "--no-callback") r.plain = true;
-        else if (o == "--no-check") r.no_check = true;
+        else if (o == "--no-check") r.no_check = true; else if (o == "--load-mode" || o == "-lm") r.load_mode = val();
         else if (o == "-v" || o == "--verbose") r.verbose = true;
         else throw probe_error("unknown option '" + o + "'");
     }
     if (r.fa != "on" && r.fa != "off" && r.fa != "auto") throw probe_error("-fa takes on, off or auto");
     if (r.top < 1) throw probe_error("--top must be at least 1");
     if (r.seconds < 1) throw probe_error("--seconds must be at least 1");
-    return r;
+    if (!std::regex_match(r.load_mode, std::regex("auto|none|mmap|mlock|mmap\\+mlock|dio"))) { throw probe_error("--load-mode takes auto, none, mmap, mlock, mmap+mlock or dio, as llama.cpp's own option does (got '" + r.load_mode + "')"); } return r;   // llama.cpp's reader would stop the program
 }
 
 // the same escapes llama-tokenize applies to -p and -f by default (common/common.cpp string_process_escapes)
@@ -548,7 +548,7 @@ static llama_model * load_model(const args_t & a, bool vocab_only, int ngl,
     if (a.model.empty()) throw probe_error("no model given (-m MODEL)");
     llama_model_params mp = llama_model_default_params();
     mp.vocab_only = vocab_only;
-    mp.n_gpu_layers = ngl;
+    mp.n_gpu_layers = ngl; mp.load_mode = llama_load_mode_from_str(a.load_mode.c_str());   // "none": read the file, don't map it (#23)
     if (overrides && !overrides->empty()) mp.tensor_buft_overrides = overrides->data();
     g_last_error_log.clear();
     llama_model * m = llama_model_load_from_file(a.model.c_str(), mp);
@@ -1231,7 +1231,7 @@ static std::string cmd_trace(const args_t & a) {
     std::string rl;
     for (size_t r = 0; r < runs.size(); ++r) rl += (r ? ", " : "") + std::to_string(runs[r]);
     o += " \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_cpu_moe\": " +
-         std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) + ", \"n_ctx\": " +
+         std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) + ", \"load_mode\": " + json_str(a.load_mode) + ", \"n_ctx\": " +
          std::to_string(llama_n_ctx(ctx)) + ", \"n_batch\": " +
          std::to_string(n_batch) + ", \"n_ubatch\": " + std::to_string(llama_n_ubatch(ctx)) +
          ", \"flash_attn\": \"" + a.fa + "\", \"threads\": " + std::to_string(a.threads) +
@@ -1948,7 +1948,7 @@ static void kv_request(llama_model *, llama_context *, llama_batch &, const jval
          (ne.empty() ? "0" : ne) + ", \"router_ends_found\": " + std::to_string(st.router_end.size()) +
          ", \"no_rollback\": " + (no_rollback ? "true" : "false") + "}, \"settings\": {\"n_gpu_layers\": " +
          std::to_string(a.ngl) + ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " +
-         json_str(a.ot) + ", \"n_ctx\": " +
+         json_str(a.ot) + ", \"load_mode\": " + json_str(a.load_mode) + ", \"n_ctx\": " +
          std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) + ", \"flash_attn\": \"" + a.fa +
          "\", \"callback\": " + (a.plain ? "false" : "true") + ", \"observe\": " + json_str(a.plain ? "" : observe) +
          "}, \"devices\": " + devices_json() + ", \"weights_on\": " + weights_json(st, plan) +
@@ -2751,7 +2751,7 @@ static std::string cmd_eval(const args_t & a) {
             ", \"n_params\": " + std::to_string(llama_model_n_params(model)) + ", \"size_bytes\": " +
             std::to_string(llama_model_size(model)) + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) +
             ", \"n_cpu_moe\": " + std::to_string(a.n_cpu_moe) + ", \"override_tensor\": " + json_str(a.ot) +
-            ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) +
+            ", \"load_mode\": " + json_str(a.load_mode) + ", \"n_ctx\": " + std::to_string(n_ctx) + ", \"n_ubatch\": " + std::to_string(n_ubatch) +
             ", \"flash_attn\": \"" + a.fa + "\", \"max\": " + std::to_string(max_new) + ", \"think\": " + (think ? "true" : "false") +
             ", \"top\": " + std::to_string(K) + ", \"sampler\": \"greedy (the top word every time)\"}, \"load_ms\": " +
             jnum(std::chrono::duration<double, std::milli>(t1 - t0).count(), 6) + ",\n \"perplexity\": " + ppl_json +
@@ -2933,7 +2933,7 @@ static std::string cmd_lora(const args_t & a) {
         o = "{\"ok\": true, \"command\": \"lora\", \"probe\": " + probe_json() + ",\n \"model\": {\"path\": " + json_str(a.model) +
             ", \"desc\": " + json_str(desc) + ", \"n_vocab\": " + std::to_string(n_vocab) + "},\n \"adapter\": {\"path\": " +
             json_str(jl->s) + ", \"load_ms\": " + jnum(std::chrono::duration<double, std::milli>(t2 - t1).count(), 6) +
-            ", \"meta\": " + am + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"n_ctx\": " +
+            ", \"meta\": " + am + "},\n \"settings\": {\"n_gpu_layers\": " + std::to_string(a.ngl) + ", \"load_mode\": " + json_str(a.load_mode) + ", \"n_ctx\": " +
             std::to_string(n_ctx) + ", \"max\": " + std::to_string(max_new) + ", \"top\": " + std::to_string(K) +
             ", \"sampler\": \"greedy (the top word every time)\", \"how\": \"llama_adapter_lora_init once; llama_set_adapters_lora "
             "with the scale before each run (scale 0: no adapter on the context); the notepad is cleared between runs\"}, \"load_ms\": " +

@@ -75,7 +75,7 @@ def run(args, home=None, llama_dir=None, timeout=1800):
     except RuntimeError as e:
         raise ProbeError(str(e)) from None
     env = dict(os.environ)
-    cmd = [exe] + [str(a) for a in args]
+    cmd = [exe] + [str(a) for a in args] + (load_mode_args() if args and args[0] in LOADS_WEIGHTS else [])
     if lib:
         # Windows finds DLLs on PATH, Linux on LD_LIBRARY_PATH; --llama-dir tells ggml where the backends are
         env["PATH"] = lib + os.pathsep + env.get("PATH", "")
@@ -116,7 +116,7 @@ def run(args, home=None, llama_dir=None, timeout=1800):
     if d.get("crash") == "card":
         raise ProbeError(cardcheck.failed(lib, d.get("why")))
     if not d.get("ok", False):
-        raise ProbeError(d.get("error") or "icecore-probe failed (exit code %d)" % p.returncode)
+        raise ProbeError(in_plain_words(d.get("error")) or "icecore-probe failed (exit code %d)" % p.returncode)
     return d
 
 
@@ -252,3 +252,23 @@ def lora_run(model, job, home=None, ngl=99, ctx=4096, n_cpu_moe=0, override_tens
         with open(path, "w", encoding="utf-8") as f:
             json.dump(job, f, ensure_ascii=False)
         return run(args + ["--file", path], home=home, timeout=timeout)
+
+
+# How a model's weights are loaded (#23). Mapping the file lets the system page it in as it is read; with a model near
+# the size of RAM plus the card, that paging can stall the load (Windows, a 22 GB file). ICECORE_NO_MMAP=1 reads the
+# file into memory once instead. tokenize and weights only read the file, so an older probe still runs them.
+LOADS_WEIGHTS = ("trace", "live", "eval", "lora")
+
+
+def load_mode_args():
+    """llama.cpp's --load-mode for a program that loads a model's weights (the probe and llama-server take the same)."""
+    return ["--load-mode", "none"] if os.environ.get("ICECORE_NO_MMAP", "").strip() == "1" else []
+
+
+def in_plain_words(error):
+    """The probe's own error; when it is too old for ICECORE_NO_MMAP, what to do about it instead."""
+    if "unknown option '--load-mode'" not in (error or ""):
+        return error
+    return ("ICECORE_NO_MMAP=1 is set, but this icecore-probe is older than this icecore: it can't load a model without "
+            "memory mapping yet. Close icecore and start it again with its start file, which fetches the right "
+            "icecore-probe, or start it without ICECORE_NO_MMAP.")
