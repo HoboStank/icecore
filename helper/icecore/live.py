@@ -175,7 +175,7 @@ class Session:
                 args, fit_used = plan(self.home, lib, model_path, CTX)
             args = dict(args)
             args.setdefault("-c", str(CTX))
-            cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib]
+            cmd = [exe, "live", "-m", os.path.abspath(model_path), "--llama-dir", lib] + probe_mod.load_mode_args()
             for k, v in args.items():
                 cmd += [k, str(v)]
             env = dict(os.environ)
@@ -573,11 +573,11 @@ class Session:
                 ev = json.loads(text)
             except ValueError:
                 ev, text = {"event": "error", "error": "the engine sent a line that is not JSON: " + text[:200]}, None
-            if ev.get("fatal"):            # llama.cpp gave up; this is the engine's last line
+            if ev.get("fatal") or (ev.get("ok") is False and not self._log_hint()):   # its last line, and the log has no reason
                 if ev.get("crash") == "card":
                     ev = dict(ev, error=cardcheck.failed(self.lib, ev.get("why")))
                     text = None
-                self.gave_up = ev["error"]
+                self.gave_up = probe_mod.in_plain_words(ev.get("error"))
             with self.cv:
                 if ev.get("event") == "ready" and self.ready is None:
                     self.ready = ev
