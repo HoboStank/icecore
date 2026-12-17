@@ -13,7 +13,7 @@ import threading
 import time
 import urllib.request
 
-from . import winrt
+from . import probe, winrt
 
 EXE = "llama-server" + (".exe" if sys.platform == "win32" else "")
 FIRST_PORT = 18200          # icecore's servers use 18200-18299; never a port another program owns
@@ -61,7 +61,7 @@ def start(llama_dir, model_path, args, log_dir, wait=600):
     port = _free_port()
     log = os.path.join(log_dir, "llama-server.log")
     model_path = os.path.abspath(model_path)   # the tools run inside the llama.cpp folder
-    cmd = [exe, "-m", model_path, "--host", "127.0.0.1", "--port", str(port), "--metrics", *args]
+    cmd = [exe, "-m", model_path, "--host", "127.0.0.1", "--port", str(port), "--metrics", *args, *probe.load_mode_args()]
     fh = open(log, "w", encoding="utf-8", errors="replace")
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     # llama-server lets any web page in the browser call it (CORS is open), so every start gets its own random key,

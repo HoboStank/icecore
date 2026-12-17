@@ -111,12 +111,12 @@ Already there:
 - Live starts with the settings the fit calculator chose: [`live.py#L46`](../../helper/icecore/live.py#L46).
 - In icecore-engine: the expert cache, which keeps the most used experts on the card and fetches the rest from RAM
   without waiting for the CPU:
-  [`src/llama-moe-cache.cpp#L1490-L1573`](https://github.com/HoboStank/icecore-engine/blob/dd05ffdf5971b8ac80aa34f5c2bffa830d762165/src/llama-moe-cache.cpp#L1490-L1573) (the lookup of each layer),
+  [`src/llama-moe-cache.cpp#L1520-L1603`](https://github.com/HoboStank/icecore-engine/blob/28bc516f1120b66615ce99ce5c7d3f0324f4d858/src/llama-moe-cache.cpp#L1520-L1603) (the lookup of each layer),
   switched on by `--moe-cache-mib` and `--moe-cache-nopause`:
   [`common/arg.cpp#L2764-L2795`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/common/arg.cpp#L2764-L2795).
   Its measured speeds are in [`experimental/MORE.md`](https://github.com/HoboStank/icecore-engine/blob/692c9afa92301d84104afd8024959c9734dc03f8/experimental/MORE.md#what-i-measured).
 - The shelf (Dec 17): the engine hands out its cache as JSON, every slot's expert, age and class and the hit and miss
-  counters ([`state_json`](https://github.com/HoboStank/icecore-engine/blob/dd05ffdf5971b8ac80aa34f5c2bffa830d762165/src/llama-moe-cache.cpp#L1060-L1195), llama-server
+  counters ([`state_json`](https://github.com/HoboStank/icecore-engine/blob/28bc516f1120b66615ce99ce5c7d3f0324f4d858/src/llama-moe-cache.cpp#L1060-L1225), llama-server
   `GET /moe-cache`), and the floor 2 room draws it live while the engine writes:
   [`shelf.py#L42-L47`](../../helper/icecore/shelf.py#L42-L47) starts the engine with its own command.
 

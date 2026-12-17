@@ -8,13 +8,23 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
 ### Added
-- **Floor 2, the shelf:** icecore-engine's expert cache, watched while it writes. The room opens the model with
-  icecore-engine (its folder, and how many experts of each layer the card keeps), and draws the card's shelf: which
-  expert sits in each slot, how long ago it was used, the ones that just arrived from RAM, and the one that leaves next.
-  Click a slot and the engine's rule is worked through with its numbers. Every number is the engine's own, from its new
-  `GET /moe-cache`, which no icecore-engine release has yet: it needs a build of its `icecore` branch for now.
+- **Floor 2, the shelf:** icecore-engine's expert cache, watched while it writes. The room has a second view, "The shelf,
+  live": it opens the model with icecore-engine (you say where it is, and how many experts of each layer the card keeps)
+  and draws which expert sits in each slot, how long ago it was used, the ones that just arrived from RAM, and the one
+  that leaves next unless the next word uses it. Click a slot and the engine's rule is worked through with its numbers.
+  The slots and the counters are the engine's own, from its new `GET /moe-cache`. No icecore-engine release has that
+  yet (0.1.0 to 0.1.2 don't): it needs a build of its `icecore` branch for now, and the room says so before it loads
+  anything. The shelf closes by itself 10 minutes after you leave the room.
+- **Loading without memory mapping:** set `ICECORE_NO_MMAP=1` before starting icecore and every model is read into
+  memory once instead of being mapped from its file: in Live, Follow one word, chat and the floors that run a model. A
+  tester's 35B model on a 24 GB card didn't finish loading on Windows until mapping was off (#23, reported by
+  Gymnast4777). The probe takes llama.cpp's own `--load-mode` and says which mode it used in its `settings`. With an
+  icecore-probe from before this, icecore says so and what to do about it.
 
 ### Fixed
+- **Models stop with the helper:** closing the helper's window could leave the llama-server it had started running, with
+  the model still in memory. On Windows it now ends with the helper, however that ends.
+- **Floor 2, small screens:** the table map fits a 1366x768 screen without its lower edge cut off.
 - **Live, several cards:** the message on a plan spread over several cards said "0 is the first card". On a laptop
   Vulkan lists the chip in the processor first, so that picked the wrong one. It now names the card next to each
   number, like "0 is Intel(R) UHD Graphics, 1 is NVIDIA GeForce RTX 2070" (#30).

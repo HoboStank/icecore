@@ -175,8 +175,8 @@ function plWord(eng) {
 // (the card's link), and some other expert has to leave the shelf to make room.
 const SH = { timer: null, st: null, prev: {}, born: {}, pick: null, busy: false, asking: false, err: null, form: null };
 const SH_SRC = {
-  json: "icecore-engine src/llama-moe-cache.cpp:1060-1195 (state_json: the counters and every slot, as the engine keeps them)",
-  route: "icecore-engine tools/server/server-context.cpp:3208-3225 (GET /moe-cache, read in the pause between two words)",
+  json: "icecore-engine src/llama-moe-cache.cpp:1060-1225 (state_json: the counters and every slot, as the engine keeps them)",
+  route: "icecore-engine tools/server/server-context.cpp:3208-3229 (GET /moe-cache, read in the pause between two words)",
   lru: "icecore-engine ggml/src/ggml-cuda/internal-ops.cu:40-41 (the card's own lookup: a miss takes the slot of its layer used longest ago, the lowest slot on ties)",
   pool: "icecore-engine ggml/src/ggml-cuda/internal-ops.cu:129-130 (pooled: an empty slot first, else the highest age ÷ 2^class, with the clock already moved on by one)",
   classlru: "icecore-engine src/llama-moe-cache.cpp:24-33 (ClassLRU: uses that fade with a half-life of 128 tokens, in 8 classes; the highest age ÷ 2^class leaves)",
