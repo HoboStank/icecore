@@ -11,7 +11,7 @@
 // Self-contained: VIEWS.tapes draws it at #/tapes; floor 9's page links to it.
 
 const TAPE = { el: null, packs: null, pack: "moment", attempt: 1, lanes: ["pi", "mistral-vibe"], runs: {}, step: -1, timer: null,
-  err: "", job: null, busy: false };
+  err: "", job: null, busy: false, want: null };
 const TAPE_PACE = 1400;                          // ms a call while playing
 const TAPE_KC = { shell: "var(--s0)", write: "var(--s2)", edit: "var(--full)", read: "var(--emb)", plan: "var(--s1)",
   process: "var(--out)", finish: "var(--gold)", other: "var(--dim)" };
@@ -44,7 +44,16 @@ async function tapesRoom(el) {
   if (!p) { el.innerHTML = `<h1>The tapes</h1><div class="card">${esc(TAPE.err || "no runs offered")}</div>`; return; }
   if (!p.downloaded) return tapeIntro(el, p);
   await tapeLoad();
+  tapeGoTo(TAPE.want);
+  TAPE.want = null;
   if (TAPE.el === el) tapeDraw();
+}
+
+// #/tapes?at=end opens the room at the last call, where the task's tests give their verdict; ?at=7 at call 7 (counted from 1).
+// Anything else, or nothing, leaves the room where it was.
+function tapeGoTo(at) {
+  if (at === "end") TAPE.step = tapeMax() - 1;
+  else if (/^\d+$/.test(at || "")) TAPE.step = Math.min(tapeMax(), Math.max(0, +at)) - 1;
 }
 
 function tapeIntro(el, p) {
@@ -114,6 +123,7 @@ function tapeDraw() {
     <div class="tape-dock">
       <div class="tape-ctl"><button class="btn" id="tape-first" title="back to the start">⏮</button><button class="btn" id="tape-back" title="one call back">◀</button>
         <button class="btn primary" id="tape-play">${TAPE.timer ? "❚❚ pause" : "▶ play"}</button><button class="btn" id="tape-on" title="one call on">▶|</button>
+        <button class="btn" id="tape-end" title="to the end: the last call, and the verdict of the task's own tests">⏭</button>
         <span class="tape-pos">${TAPE.step < 0 ? `<span class="dim">before the first call</span>` : `<span data-nonum="label">call ${TAPE.step + 1}</span>`}</span></div>
       <div class="tape-legend">${Object.keys(TAPE_KN).filter(k => k !== "other").map(k => `<span><i style="background:${TAPE_KC[k]}"></i>${TAPE_KN[k]}</span>`).join("")}<span><i class="tape-flag"></i>looks like a failure</span></div>
       <div class="tape-src dim">Files: the board's meter, record and trajectory, release ${nm(esc(r0.release))}.
@@ -124,6 +134,7 @@ function tapeDraw() {
   $("#tape-first", el).onclick = () => { tapeStop(); TAPE.step = -1; tapeDraw(); };
   $("#tape-back", el).onclick = () => { tapeStop(); TAPE.step = Math.max(-1, TAPE.step - 1); tapeDraw(); };
   $("#tape-on", el).onclick = () => { tapeStop(); TAPE.step = Math.min(tapeMax() - 1, TAPE.step + 1); tapeDraw(); };
+  $("#tape-end", el).onclick = () => { tapeStop(); tapeGoTo("end"); tapeDraw(); };
   $("#tape-play", el).onclick = () => TAPE.timer ? (tapeStop(), tapeDraw()) : tapePlay();
   $$(".tape-bar", el).forEach(b => b.onclick = () => { tapeStop(); TAPE.step = +b.dataset.i; tapeDraw(); });
   fitSoon();
@@ -225,6 +236,8 @@ function tapeInfo() {
       <p>Each bar is one call to the model, as tall as the prompt it was sent (the board's meter). The small marks under it are
         the tools the model called, coloured by kind; a red outline means the result looks like a failure. On the right: what
         the model wrote, the tool call, and what came back, as the board recorded them.</p>
+      <p>⏭ jumps to the end, where the task's own tests say pass or fail. The address <a href="#/tapes?at=end">#/tapes?at=end</a>
+        opens the room there; a number instead of <code>end</code> opens it at that call.</p>
       <p class="dim">Numbers from the board's files say so when you hover them (the file and the field). Sums and times this page
         worked out show the sum. Text from a run is shown as plain text, exactly as recorded.</p></details>
       <details class="tape-spoil"><summary>Why did one of them fail? (play it first)</summary>
@@ -237,7 +250,8 @@ function tapeInfo() {
     </div>`;
 }
 
-VIEWS.tapes = () => {
+VIEWS.tapes = r => {
+  TAPE.want = r && r.query ? r.query.get("at") : null;
   const pane = newPane();
   pane.dataset.cols = "none";
   tapeInfo();
@@ -246,7 +260,7 @@ VIEWS.tapes = () => {
 STOPPERS.push(view => { if (view !== "tapes") { tapeStop(); TAPE.el = null; } });
 document.addEventListener("keydown", e => {
   if (!TAPE.el || !CURRENT_ROUTE || CURRENT_ROUTE.view !== "tapes" || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
-  const b = { " ": "#tape-play", ArrowLeft: "#tape-back", ArrowRight: "#tape-on", Home: "#tape-first" }[e.key];
+  const b = { " ": "#tape-play", ArrowLeft: "#tape-back", ArrowRight: "#tape-on", Home: "#tape-first", End: "#tape-end" }[e.key];
   if (b && $(b)) { e.preventDefault(); $(b).click(); }
 });
 // floor 9's page links here (floor 9's room is the helpers' own, floor_helpers.js)

@@ -42,8 +42,9 @@ function zoomFrom(ev) {
 
 // ---- routing ----
 function parseRoute() {
-  const p = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  const r = { view: p[0] || "start", parts: p };
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");   // #/tapes?at=end: the part after ? is options
+  const p = path.split("/").filter(Boolean);
+  const r = { view: p[0] || "start", parts: p, query: new URLSearchParams(query || "") };
   if (r.view === "model") r.sel = p[1];
   if (r.view === "layer" && M) {
     r.il = clamp(parseInt(p[1] || "0", 10) || 0, 0, Math.max(0, M.layers.length - 1));

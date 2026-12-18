@@ -5,6 +5,7 @@ Edge, with the tapes as they look once they are downloaded: the runs here are ma
 Needs the built page (python tools/build.py) and a browser; skipped without them."""
 import json
 import os
+import re
 import sys
 import threading
 
@@ -15,7 +16,7 @@ from test_replay import made_up_run, pin
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from check_screens import audit, find_browser  # noqa: E402
+from check_screens import audit, find_browser, run  # noqa: E402
 
 PAGE, BROWSER = os.path.join(ROOT, "web", "dist", "index.html"), find_browser()
 pytestmark = pytest.mark.skipif(not os.path.isfile(PAGE) or not BROWSER, reason="needs the built page and Chrome or Edge")
@@ -58,9 +59,9 @@ def helper(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("wide", ["", "&wide=1", "&wide=115"], ids=["own font", "wide font", "wider font"])
 def test_dice_help_and_tapes_fit_a_small_laptop(helper, wide):
-    res = audit(BROWSER, f"{helper}?only=dice,help,tapes{wide}#/start", (1366, 768))
+    res = audit(BROWSER, f"{helper}?only=dice,help,tapes,tapes%3Fat%3Dend{wide}#/start", (1366, 768))
     assert res, "the walk did not finish"
-    assert [f["route"] for f in res["fit"]] == ["#/dice", "#/help", "#/tapes"]
+    assert [f["route"] for f in res["fit"]] == ["#/dice", "#/help", "#/tapes", "#/tapes?at=end"]
     assert {f["route"]: f["over"] for f in res["fit"] if f["over"]} == {}
 
 
@@ -70,3 +71,14 @@ def test_every_number_before_the_tape_is_downloaded_says_its_kind(helper, tmp_pa
     res = audit(BROWSER, f"{helper}?only=tapes#/start", (1366, 768))
     assert res, "the walk did not finish"
     assert res["problems"] == [] and res["fit"][0]["over"] == []
+
+
+@pytest.mark.parametrize("size", [(1920, 900), (1366, 768)], ids=["1920x900", "1366x768"])
+def test_the_end_view_fits_and_shows_the_verdicts(helper, size):
+    """#/tapes?at=end opens both rows at their last call, with the tests' verdict (the made-up run: 1 of 2 tests pass), and
+    that view fits the screen too."""
+    res = audit(BROWSER, f"{helper}?only=tapes%3Fat%3Dend#/start", size)
+    assert res and res["fit"][0]["route"] == "#/tapes?at=end" and res["fit"][0]["over"] == [] and res["problems"] == []
+    dom = re.sub(r"<script.*?</script>|<style.*?</style>", "", run(BROWSER, f"{helper}#/tapes?at=end", size, ["--dump-dom"]), flags=re.S)
+    assert dom.count('class="tape-res bad"') == 2 and "tape-res wait" not in dom
+    assert '<span data-nonum="label">call 3</span>' in dom

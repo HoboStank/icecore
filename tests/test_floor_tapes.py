@@ -81,3 +81,38 @@ def test_a_broken_chain_is_said_plainly():
 def test_a_broken_chain_marks_the_row():
     row = re.search(r"function tapeRow.*?\n}\n", read(JS), re.S).group(0)
     assert "tapeBroken(r)" in row and '" unverified"' in row and "Unverified:" in row
+
+
+def node_json(code):
+    out = subprocess.run(["node", "-e", code], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    return json.loads(out)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not on this machine")
+def test_the_address_after_a_question_mark_is_options():
+    """#/tapes?at=end is the tapes view with at=end (before, the router read "tapes?at=end" as a view's name)."""
+    code = re.search(r"function parseRoute.*?\n}\n", read("web/src/app.js"), re.S).group(0)
+    code += "let M = null; const location = { hash: '' };\n"
+    code += ("console.log(JSON.stringify(['#/tapes?at=end', '#/tapes', '#/floor/9?x=1', '#/tapes?at=12&y=2'].map(h => {"
+             " location.hash = h; const r = parseRoute(); return [r.view, r.parts, r.query.get('at')]; })))")
+    assert node_json(code) == [["tapes", ["tapes"], "end"], ["tapes", ["tapes"], None], ["floor", ["floor", "9"], None],
+                               ["tapes", ["tapes"], "12"]]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not on this machine")
+def test_to_the_end_and_to_a_call():
+    """tapeGoTo with the longer run 13 calls long: end = the last call (step 12); a number is a call counted from 1,
+    kept inside the run; anything else leaves the room where it was."""
+    code = re.search(r"function tapeGoTo.*?\n}\n", read(JS), re.S).group(0)
+    code += "const TAPE = { step: 4 }, tapeMax = () => 13;\n"
+    code += ("console.log(JSON.stringify(['end', '1', '7', '99', '0', 'soon', null, '-3'].map(a => {"
+             " TAPE.step = 4; tapeGoTo(a); return TAPE.step; })))")
+    assert node_json(code) == [12, 0, 6, 12, -1, 4, 4, 4]
+
+
+def test_to_the_end_button_key_and_audit():
+    js = read(JS)
+    assert 'id="tape-end"' in js and '$("#tape-end", el).onclick' in js and 'End: "#tape-end"' in js
+    assert 'TAPE.want = r && r.query ? r.query.get("at") : null' in js       # the address is read on every visit
+    assert '"#/tapes?at=end"' in read("web/src/audit.js")                    # the audit walks the end view too
+    assert '"tapes?at=end"' in read("tools/check_screens.py")
