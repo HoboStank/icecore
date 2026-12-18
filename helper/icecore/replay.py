@@ -418,7 +418,26 @@ def read_run(home, name, trial_id):
         "atif": traj.get("schema_version"), "agent": {"name": agent.get("name"), "version": agent.get("version")},
         "window": (start.get("reply_limits") or {}).get("context_window"),
         "system": _cap(system, SYS_CAP), "task_text": _cap(task),
-        "calls": calls, "cuts": find_cuts(calls), "chain": chain,
+        "calls": calls, "cuts": cuts_kept(find_cuts(calls), calls, rec), "chain": chain,
         "tests": tests, "tests_summary": {k: ctrf.get("summary", {}).get(k) for k in ("tests", "passed", "failed")} if ctrf.get("summary") else None,
         "reward": reward,
     }
+
+
+# ---------------------------------------------------------------- what a cut kept
+
+KEPT_CAP = 4000                        # characters of each message sent after a cut
+
+
+def cuts_kept(cuts, calls, rec):
+    """Each cut, with what the harness sent the model instead of the history it dropped: the messages of the first
+    request after the cut that the record had not seen before (a summary, the task again, a note), in order, each with its
+    role. The record writes a message once, so what it repeats from before the cut (the system prompt) is not in here:
+    the count says how many messages the request carried in all (n_to)."""
+    by_call = {c["call"]: c for c in calls}
+    for cut in cuts:
+        c = by_call.get(cut["call"]) or {}
+        req = rec.get(c.get("rseq"), {}) if c.get("rseq") is not None else {}
+        cut["kept"] = [{"role": str(m.get("role", "")), **_cap(m.get("text"), KEPT_CAP)}
+                       for m in (req.get("new") or []) if isinstance(m, dict)]
+    return cuts

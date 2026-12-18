@@ -1104,6 +1104,13 @@ a.btn.primary:hover { filter: brightness(1.1); color: var(--bg); }
 .tape-bar { cursor: pointer; }
 .tape-bar.on rect:first-child { stroke: var(--ink); stroke-width: 1.5; }
 .tape-flagr { fill: none; stroke: var(--warn); stroke-width: 2; }
+/* a cut: the harness threw its history away (floor_tapes.js tapeCutBox) */
+.tape-cut { fill: var(--s0); font-size: 15px; pointer-events: none; }
+.tape-cutl { stroke: var(--s0); stroke-width: 1; stroke-dasharray: 2 2; opacity: .7; pointer-events: none; }
+.tape-cutk { color: var(--s0); margin-right: 4px; font-weight: 400; }
+.tape-cutbox { border-left: 3px solid var(--s0); padding: 2px 0 2px 8px; margin: 2px 0; line-height: 1.4; }
+.tape-cutbox b { color: var(--s0); font-weight: 600; }
+.tape-pre.kept { max-height: 6em; border-color: var(--s0); }
 .tape-rf { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; color: var(--dim); }
 .tape-res { padding: 3px 10px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
 .tape-res.wait { color: var(--dim); border: 1px dashed var(--line); font-weight: 400; }
