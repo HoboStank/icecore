@@ -53,6 +53,7 @@ async function tapesRoom(el) {
 // Anything else, or nothing, leaves the room where it was.
 function tapeGoTo(at) {
   if (at === "end") TAPE.step = tapeMax() - 1;
+  else if (at === "cut") { TAPE.step = -1; TAPE.step = tapeNextCut(); }
   else if (/^\d+$/.test(at || "")) TAPE.step = Math.min(tapeMax(), Math.max(0, +at)) - 1;
 }
 
@@ -124,8 +125,9 @@ function tapeDraw() {
       <div class="tape-ctl"><button class="btn" id="tape-first" title="back to the start">⏮</button><button class="btn" id="tape-back" title="one call back">◀</button>
         <button class="btn primary" id="tape-play">${TAPE.timer ? "❚❚ pause" : "▶ play"}</button><button class="btn" id="tape-on" title="one call on">▶|</button>
         <button class="btn" id="tape-end" title="to the end: the last call, and the verdict of the task's own tests">⏭</button>
+        ${tapeHasCuts() ? `<button class="btn" id="tape-cut" title="to the next call where a harness cut its history">❄ next cut</button>` : ""}
         <span class="tape-pos">${TAPE.step < 0 ? `<span class="dim">before the first call</span>` : `<span data-nonum="label">call ${TAPE.step + 1}</span>`}</span></div>
-      <div class="tape-legend">${Object.keys(TAPE_KN).filter(k => k !== "other").map(k => `<span><i style="background:${TAPE_KC[k]}"></i>${TAPE_KN[k]}</span>`).join("")}<span><i class="tape-flag"></i>looks like a failure</span></div>
+      <div class="tape-legend">${Object.keys(TAPE_KN).filter(k => k !== "other").map(k => `<span><i style="background:${TAPE_KC[k]}"></i>${TAPE_KN[k]}</span>`).join("")}<span><i class="tape-flag"></i>looks like a failure</span>${tapeHasCuts() ? `<span><b class="tape-cutk">❄</b>the harness cut its history</span>` : ""}</div>
       <div class="tape-src dim">Files: the board's meter, record and trajectory, release ${nm(esc(r0.release))}.
         ${r0.window ? `The model's window was ${rr(fmt(r0.window) + " tokens", "agent/hlb-meter.jsonl, the start line: reply_limits.context_window (what the harness was told)")}; these runs used at most ${wk((100 * tapeMaxIn() / r0.window).toFixed(1) + "%", "the biggest prompt of the two runs (" + fmt(tapeMaxIn()) + " tokens) / the window")} of it.` : ""}</div>
     </div>`;
@@ -135,6 +137,7 @@ function tapeDraw() {
   $("#tape-back", el).onclick = () => { tapeStop(); TAPE.step = Math.max(-1, TAPE.step - 1); tapeDraw(); };
   $("#tape-on", el).onclick = () => { tapeStop(); TAPE.step = Math.min(tapeMax() - 1, TAPE.step + 1); tapeDraw(); };
   $("#tape-end", el).onclick = () => { tapeStop(); tapeGoTo("end"); tapeDraw(); };
+  if ($("#tape-cut", el)) $("#tape-cut", el).onclick = () => { tapeStop(); TAPE.step = tapeNextCut(); tapeDraw(); };
   $("#tape-play", el).onclick = () => TAPE.timer ? (tapeStop(), tapeDraw()) : tapePlay();
   $$(".tape-bar", el).forEach(b => b.onclick = () => { tapeStop(); TAPE.step = +b.dataset.i; tapeDraw(); });
   fitSoon();
@@ -144,16 +147,27 @@ function tapeRow(h, li) {
   const r = tapeRun(h);
   if (!r) return `<div class="tape-row card"><div class="tape-warn">${esc(TAPE.err || "this run is not on this PC")}</div></div>`;
   const n = r.calls.length, at = Math.min(TAPE.step, n - 1), c = at >= 0 ? r.calls[at] : null, done = TAPE.step >= n - 1;
-  const W = 640, H = 150, gap = 4, bw = Math.max(6, Math.min(44, (W - gap * tapeMax()) / tapeMax())), maxIn = tapeMaxIn();
+  // a run can be hundreds of calls long: the gap and the bars shrink so every call fits the row (past 160 calls, no gap
+  // and bars under 1 px past 640); under 6 px a bar gets one mark. A cut (❄) gets a dashed line down to its bar.
+  const N = tapeMax(), W = 640, H = 150, gap = N > 160 ? 0 : N > 80 ? 1 : N > 40 ? 2 : 4, bw = Math.min(44, (W - gap * N) / N), maxIn = tapeMaxIn();
+  const cutAt = new Set((r.cuts || []).map(k => k.call));
   const meter = i => `agent/hlb-meter.jsonl, call ${i + 1}: input (the tokens the provider reported for the whole prompt)`;
   const bars = r.calls.map((k, i) => {
     const bh = Math.max(2, (H - 30) * (k.input || 0) / maxIn), x = i * (bw + gap), y = H - 26 - bh, seen = i <= TAPE.step;
-    const ticks = (k.tools.length ? k.tools : k.repeat ? [{ kind: "other", name: "a repeat" }] : []).map((t, j) =>
+    const all = k.tools.length ? k.tools : k.repeat ? [{ kind: "other", name: "a repeat" }] : [];
+    const snow = cutAt.has(k.call) ? `<line class="tape-cutl" x1="${x + bw / 2}" x2="${x + bw / 2}" y1="15" y2="${y - 2}"/><text class="tape-cut" x="${x + bw / 2}" y="13" text-anchor="middle">❄</text>` : "";
+    if (bw < 6) {                                 // one mark: the first tool's kind, red outline if any result looks failed
+      const bad = all.some((t, j) => t.flag || (k.back_flags || [])[j]) && seen;
+      const tick = all.length ? `<rect x="${x}" y="${H - 20}" width="${bw}" height="12" fill="${TAPE_KC[all[0].kind] || TAPE_KC.other}" opacity="${seen ? 1 : .25}"${bad ? ` stroke="var(--warn)" stroke-width="1.5"` : ""}/>` : "";
+      return `<g class="tape-bar${i === at ? " on" : ""}" data-i="${i}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" fill="${TAPE_LC[li]}" opacity="${seen ? (i === at ? 1 : .6) : .15}"/>
+        <rect x="${x}" y="0" width="${bw + gap}" height="${H}" fill="transparent"/>${tick}${snow}</g>`;
+    }
+    const ticks = all.map((t, j) =>
       `<rect x="${x + j * Math.min(10, bw / Math.max(1, k.tools.length))}" y="${H - 20}" width="${Math.max(3, Math.min(9, bw / Math.max(1, k.tools.length) - 1))}" height="12" rx="2"
         fill="${TAPE_KC[t.kind] || TAPE_KC.other}" opacity="${seen ? 1 : .25}"/>` +
       ((t.flag || (k.back_flags || [])[j]) && seen ? `<rect x="${x + j * Math.min(10, bw / Math.max(1, k.tools.length)) - 1}" y="${H - 21}" width="${Math.max(3, Math.min(9, bw / Math.max(1, k.tools.length) - 1)) + 2}" height="14" rx="2" class="tape-flagr"/>` : "")).join("");
     return `<g class="tape-bar${i === at ? " on" : ""}" data-i="${i}"><rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="2" fill="${TAPE_LC[li]}" opacity="${seen ? (i === at ? 1 : .6) : .15}"/>
-      <rect x="${x}" y="0" width="${bw}" height="${H}" fill="transparent"/>${ticks}</g>`;
+      <rect x="${x}" y="0" width="${bw}" height="${H}" fill="transparent"/>${ticks}${snow}</g>`;
   }).join("");
   const first = r.calls[0] || {}, total = r.calls.reduce((s, k) => s + (k.input || 0), 0);
   const ts = r.tests_summary, bad = tapeBroken(r);
@@ -206,9 +220,33 @@ function tapeCall(r, c, i) {
       ${c.back[0] ? `<div class="tape-lbl">What came back:</div><pre class="tape-pre back" data-nonum="text">${esc(c.back[0].text)}</pre>` : ""}` : "";
   return `<div class="tape-ch"><span data-nonum="label">Call ${i + 1}</span> <span class="dim">· at ${wk((c.t || 0).toFixed(1) + " s", "this call's time in the meter, from the first call")}
       · sent ${rr(fmt(c.input || 0) + " tokens", "agent/hlb-meter.jsonl, call " + (i + 1) + ": input")}${c.n != null ? ` in ${rr(fmt(c.n) + " messages", "hlb-record.jsonl: n, the messages this request carried")}` : ""}</span></div>
+    ${(r.cuts || []).filter(k => k.call === c.call).map(k => tapeCutBox(r, k, i)).join("")}
     ${c.wrote.text ? `<div class="tape-lbl">The model wrote:</div><div class="tape-said" data-nonum="text">${esc(c.wrote.text)}</div>${tapeMore(c.wrote)}` : ""}
     ${tools || rep || (c.wrote.text ? "" : `<div class="dim">(no text and no tool call in the board's record for this call)</div>`)}`;
 }
+
+// A cut, by icecore's rule (replay.find_cuts): the prompt falls by more than 40% from the call before, and the number of
+// messages it carries falls too (a small side call alone doesn't count). What the harness sent instead is the request's
+// messages the record had not seen before (replay.cuts_kept): a summary, the task again, a note.
+const TAPE_CUT_RULE = "icecore's rule: the prompt falls by more than 40% from the call before, and the record's message count (n) falls too";
+function tapeCutBox(r, k, i) {
+  const kept = (k.kept || []).filter(m => m.text);
+  const more = kept.reduce((s, m) => s + m.chars - m.text.length, 0);
+  return `<div class="tape-cutbox"><b>❄ The harness cut its history here: it forgot on purpose.</b> The prompt fell from
+      ${rr(fmt(k.from) + " tokens", "agent/hlb-meter.jsonl, call " + i + ": input")} to ${rr(fmt(k.to) + " tokens", "agent/hlb-meter.jsonl, call " + (i + 1) + ": input")}
+      (${wk(Math.round(100 * (1 - k.to / k.from)) + "% less", "1 - " + fmt(k.to) + " / " + fmt(k.from) + "; a cut by " + TAPE_CUT_RULE)}), and the
+      messages it carries from ${rr(fmt(k.n_from), "hlb-record.jsonl: n of the request before")} to ${rr(fmt(k.n_to), "hlb-record.jsonl: n of this request")}.
+      ${kept.length ? "" : `<span class="dim">The record has no new message in this request: what was kept had been sent before.</span>`}</div>
+    ${kept.length ? `<div class="tape-lbl">What it sent the model instead (new in this request, as the board's record has it):</div>
+      <pre class="tape-pre kept" data-nonum="text">${esc(kept.map(m => "[" + m.role + "] " + m.text).join("\n\n"))}</pre>${more > 0 ? tapeMore({ text: "", chars: more }) : ""}` : ""}`;
+}
+// the next cut in either row after where the tape stands; after the last one, the first again
+function tapeNextCut() {
+  const at = TAPE.lanes.flatMap(h => { const r = tapeRun(h); return r ? (r.cuts || []).map(k => r.calls.findIndex(c => c.call === k.call)) : []; })
+    .filter(i => i >= 0).sort((a, b) => a - b);
+  return at.find(i => i > TAPE.step) ?? at[0] ?? TAPE.step;
+}
+const tapeHasCuts = () => TAPE.lanes.some(h => ((tapeRun(h) || {}).cuts || []).length);
 
 function tapePlay() {
   if (TAPE.step >= tapeMax() - 1) TAPE.step = -1;
@@ -237,7 +275,11 @@ function tapeInfo() {
         the tools the model called, coloured by kind; a red outline means the result looks like a failure. On the right: what
         the model wrote, the tool call, and what came back, as the board recorded them.</p>
       <p>⏭ jumps to the end, where the task's own tests say pass or fail. The address <a href="#/tapes?at=end">#/tapes?at=end</a>
-        opens the room there; a number instead of <code>end</code> opens it at that call.</p>
+        opens the room there; a number instead of <code>end</code> opens it at that call, and <code>cut</code> at the first cut.</p>
+      <p>❄ marks a call where the harness cut its history: agents forget on purpose. When the conversation gets long, some
+        harnesses throw most of it away and send the model a summary instead. icecore calls it a cut when the prompt falls by
+        more than <span data-nonum="label">40%</span> and the number of messages falls too, so a small side call doesn't count. ❄ next cut jumps there, and
+        the call shows what the harness sent instead.</p>
       <p class="dim">Numbers from the board's files say so when you hover them (the file and the field). Sums and times this page
         worked out show the sum. Text from a run is shown as plain text, exactly as recorded.</p></details>
       <details class="tape-spoil"><summary>Why did one of them fail? (play it first)</summary>

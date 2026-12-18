@@ -259,5 +259,11 @@ call from the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/ha
 - The dock steps one call at a time, plays, or jumps to the end (⏭, End key). The address can say where to open:
   `#/tapes?at=end` (the last call, with the tests' verdict) or `#/tapes?at=7` (call 7). `parseRoute()` in `app.js`
   reads anything after `?` in the address as options (`r.query`, a `URLSearchParams`); the audit walks `#/tapes?at=end`.
+- Cuts (compaction): `find_cuts()` finds the calls where the prompt fell by more than `CUT_FALL` (40%) and the record's
+  message count `n` fell too; `cuts_kept()` adds what the harness sent instead: the first request's messages the record
+  had not seen before, each with its role, capped at `KEPT_CAP` characters (the record writes a message once, so the
+  system prompt it repeats is not among them). The page marks each cut with ❄ and a dashed line, shows the drop and the
+  kept messages at that call (`tapeCutBox`), and "❄ next cut" / `#/tapes?at=cut` step from cut to cut. Rows scale to any
+  length: no gap past 160 calls, one tool mark per call under 6 px.
 - Numbers from a run's files are `rd` with the label "Read from the run's files" (`num()`'s optional label). Text from a
   run is shown as plain text (`esc`), never as HTML; `tests/test_floor_tapes.py` checks every run field the page uses.

@@ -12,6 +12,12 @@ Changes merged into `main` since the last release go here, under **Added**, **Ch
   own tests say pass or fail. The address `#/tapes?at=end` opens the room there, so a link can show the verdicts
   straight away; `#/tapes?at=7` opens it at call 7. The address now carries options after a `?`, and the screen check
   walks and shoots the end view too.
+- **The tapes: agents forget on purpose.** When a harness throws most of its history away and sends the model something
+  shorter instead (compaction), the row marks that call with ❄ and a line down to the cliff, and the call shows how far
+  the prompt fell (tokens and messages) and what the harness sent instead, as the board's record has it. "❄ next cut"
+  jumps from cut to cut, and `#/tapes?at=cut` opens on the first. A cut is icecore's own rule: the prompt falls by more
+  than 40% and the message count falls too, so a small side call (a title, a subagent) doesn't count. Rows now fit runs
+  of any length: the gap and the bars shrink, with one tool mark per call under 6 px and bars under a pixel past 640 calls.
 
 ## [1.4.0] - 2026-12-17
 

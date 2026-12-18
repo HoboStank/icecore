@@ -23,7 +23,8 @@ turn the adapter past full strength, to double.
 writes. It needs an icecore-engine build with `GET /moe-cache`, which no icecore-engine release has yet.
 
 **Unreleased (goal 4, the tapes grow):** a ⏭ button and the address `#/tapes?at=end` open the tapes at the end, on
-the tests' verdict.
+the tests' verdict. Cuts (compaction, "agents forget on purpose"): ❄ on the call, how far the prompt fell, and what the
+harness sent instead.
 
 ## Three rules
 
