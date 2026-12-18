@@ -108,6 +108,10 @@ card on Windows (issue #23), together with a bigger page file. Set it before you
 
 It applies to everything that loads a model: Live, Follow one word, chat and the floors that run one.
 
+It trades load time for memory. On an RTX 3090 24 GB with 48 GB of RAM, Qwen4-35B-A3B UD-Q4_K_M with 16 layers on the
+card took 59.4 s to load with the switch and 26.0 s without, and the lowest free RAM while loading was 22.8 GiB with it
+and 14.4 GiB without (issue #23). Both loaded and answered.
+
 Known limit: with several cards, the fit calculator can spread a model over them. icecore can't follow such a plan yet. It
 then tells you how to use one card.
 
