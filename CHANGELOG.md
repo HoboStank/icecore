@@ -7,6 +7,12 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Added
+- **The tapes: straight to the end.** A ⏭ button (or the End key) jumps both runs to their last call, where the task's
+  own tests say pass or fail. The address `#/tapes?at=end` opens the room there, so a link can show the verdicts
+  straight away; `#/tapes?at=7` opens it at call 7. The address now carries options after a `?`, and the screen check
+  walks and shoots the end view too.
+
 ## [1.4.0] - 2026-12-17
 
 Mostly fixes from testers: a start script that names what is missing, loading without memory mapping, and messages that

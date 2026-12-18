@@ -24,7 +24,7 @@ from check_real import find_browser  # noqa: E402
 
 ROOT = os.path.dirname(HERE)
 SIZES = [(1366, 768), (1536, 864), (1920, 1080)]
-SHOTS = ["building", "building/7", "floor/1", "floor/9", "tapes", "start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
+SHOTS = ["building", "building/7", "floor/1", "floor/9", "tapes", "tapes?at=end", "start", "help", "model", "model/embed", "layer/{L}", "layer/{L}/part/{P}", "{NEURON}", "follow", "storage", "project",
          "quiz"]
 
 
@@ -94,7 +94,7 @@ def main(out_dir, targets):
                         r = neuron
                     else:
                         r = "#/" + s.replace("{L}", L).replace("{P}", part.split("/")[-1] if "/part/" in part else "ffn")
-                    name = r[2:].replace("/", "_") or "home"
+                    name = re.sub(r"[/?=]", "_", r[2:]) or "home"
                     run(browser, url.split("#")[0] + r, size, [f"--screenshot={os.path.join(shots, name + '.png')}"], timeout=120)
     with open(os.path.join(out_dir, "screens.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)

@@ -139,7 +139,7 @@ Something broken? Use the **Something is broken** form and add the start log. Mo
 | Your project | your file compared with its starting model, table by table; a LoRA adapter's targets |
 | Quiz | questions built from your model's own file |
 | The dice tray | how the next word is picked: your model's real chances, each of llama.cpp's samplers one at a time, and the die itself (floor 7, or from Live's next-word box) |
-| The tapes | two real coding agents, Pi and Mistral Vibe, around the same open model on the same task, replayed call by call from the Harness Leaderboard's public runs: every call's prompt size, the tools it called, what it wrote and what came back, and the tests' verdict at the end (floor 9; the runs download when you click) |
+| The tapes | two real coding agents, Pi and Mistral Vibe, around the same open model on the same task, replayed call by call from the Harness Leaderboard's public runs: every call's prompt size, the tools it called, what it wrote and what came back, and the tests' verdict at the end; ⏭ jumps there, and `#/tapes?at=end` opens the room there (floor 9; the runs download when you click) |
 | Start here | what icecore is, how to start it, how to remove it, and why nothing leaves your PC |
 
 ### Live

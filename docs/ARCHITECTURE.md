@@ -256,5 +256,8 @@ call from the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/ha
   the end.
 - Routes: `GET /api/replay/packs`, `POST /api/replay/fetch` (a job, polled with `/api/job`), `POST /api/replay/remove`,
   `GET /api/replay/run?pack=&trial=`.
+- The dock steps one call at a time, plays, or jumps to the end (⏭, End key). The address can say where to open:
+  `#/tapes?at=end` (the last call, with the tests' verdict) or `#/tapes?at=7` (call 7). `parseRoute()` in `app.js`
+  reads anything after `?` in the address as options (`r.query`, a `URLSearchParams`); the audit walks `#/tapes?at=end`.
 - Numbers from a run's files are `rd` with the label "Read from the run's files" (`num()`'s optional label). Text from a
   run is shown as plain text (`esc`), never as HTML; `tests/test_floor_tapes.py` checks every run field the page uses.

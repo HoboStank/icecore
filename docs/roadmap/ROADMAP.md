@@ -22,6 +22,9 @@ turn the adapter past full strength, to double.
 **Update for 1.4.0 (Dec 2026):** floor 2 has a second view, the shelf: icecore-engine's expert cache, drawn while it
 writes. It needs an icecore-engine build with `GET /moe-cache`, which no icecore-engine release has yet.
 
+**Unreleased (goal 4, the tapes grow):** a ⏭ button and the address `#/tapes?at=end` open the tapes at the end, on
+the tests' verdict.
+
 ## Three rules
 
 1. **One trace runs through every floor.** One prompt, followed all the way up. Every floor adds its own view of that
