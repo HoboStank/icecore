@@ -7,6 +7,12 @@ fixes bugs, `1.1.0` adds things without breaking any, `2.0.0` changes something 
 
 Changes merged into `main` since the last release go here, under **Added**, **Changed** or **Fixed**.
 
+### Fixed
+- **Models found on this PC: no more `'NoneType' object is not iterable`** (#62). An empty entry in the list of added
+  folders, or an Ollama manifest whose layers are `null`, stopped the whole search. Both are now skipped. A folder you
+  add that is an Ollama store (it has `blobs` and `manifests`, like a moved `OLLAMA_MODELS` folder) is now searched as
+  one, with the model names from its manifests; before, its blobs were passed over because they have no `.gguf` ending.
+
 ### Added
 - **The tapes: straight to the end.** A ⏭ button (or the End key) jumps both runs to their last call, where the task's
   own tests say pass or fail. The address `#/tapes?at=end` opens the room there, so a link can show the verdicts

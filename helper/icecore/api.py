@@ -150,7 +150,7 @@ def register(app):
         p = os.path.abspath(os.path.expanduser(b["path"]))
         if not os.path.exists(p):
             return 400, {"error": "no such file or folder: " + p}
-        ps = added_paths()
+        ps = [x for x in added_paths() or [] if isinstance(x, str)]   # a null or broken entry is dropped (#62)
         if p not in ps:
             ps.append(p)
             with open(paths_file, "w", encoding="utf-8") as fh:

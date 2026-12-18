@@ -35,7 +35,7 @@ def _home():
 
 def _skip_rules(skip):
     paths, names = [], [n.lower() for n in SKIP_NAMES]
-    items = list(skip) + [s for s in os.environ.get("ICECORE_SKIP_DIRS", "").split(os.pathsep) if s]
+    items = [s for s in (skip or ()) if isinstance(s, str)] + [s for s in os.environ.get("ICECORE_SKIP_DIRS", "").split(os.pathsep) if s]
     for s in items:
         if s.startswith("name:"):
             names.append(s[5:].lower())
@@ -122,12 +122,32 @@ def ollama_manifests(models_dir):
                     man = json.load(fh)
             except (OSError, ValueError):
                 continue
-            for layer in man.get("layers", []):
+            if not isinstance(man, dict):
+                continue
+            for layer in man.get("layers") or []:      # a manifest can say "layers": null
+                if not isinstance(layer, dict):
+                    continue
                 dig = str(layer.get("digest", ""))
                 kind = str(layer.get("mediaType", "")).rsplit(".", 1)[-1]   # model / projector / adapter / ...
                 if dig.startswith("sha256:"):
                     out.setdefault("sha256-" + dig[7:], []).append((name, kind))
     return out
+
+
+def ollama_store(path):
+    """The Ollama store a folder the user added is, or None: a folder with blobs and manifests in it (Ollama's
+    OLLAMA_MODELS folder), or the blobs folder itself. Its blobs have no .gguf ending, so it is searched as Ollama's."""
+    p = os.path.abspath(path)
+    if os.path.basename(p).lower() == "blobs":
+        p = os.path.dirname(p)
+    if os.path.isdir(os.path.join(p, "blobs")) and os.path.isdir(os.path.join(p, "manifests")):
+        return p
+    return None
+
+
+def _added(extra_paths):
+    """The folders and files the user added, as paths; anything else in the list (null, a number) is left out."""
+    return [os.fspath(p) for p in (extra_paths or ()) if isinstance(p, (str, os.PathLike)) and os.fspath(p)]
 
 
 def _sources(extra_paths):
@@ -154,8 +174,12 @@ def _sources(extra_paths):
     for d in hf:
         srcs.append(("huggingface", d, 6, False))
     srcs.append(("downloads", os.path.join(home, "Downloads"), MAX_DEPTH, False))
-    for p in extra_paths:
-        srcs.append(("added", os.fspath(p), MAX_DEPTH, False))
+    for p in _added(extra_paths):
+        store = ollama_store(p)
+        if store:
+            srcs.append(("ollama", os.path.join(store, "blobs"), 0, True))
+        else:
+            srcs.append(("added", p, MAX_DEPTH, False))
     # one entry per folder
     seen, out = set(), []
     for s in srcs:
@@ -181,7 +205,7 @@ def find_models(extra_paths=(), skip=()):
     by_id = {}       # (dev, ino) -> entry
     order = []
     ollama_names = {}
-    for d in ollama_dirs():
+    for d in ollama_dirs() + [s for s in map(ollama_store, _added(extra_paths)) if s]:
         ollama_names.update(ollama_manifests(d))
     for source, root, depth, any_name in _sources(extra_paths):
         exists = os.path.exists(root)
