@@ -148,6 +148,29 @@ def test_finder_ollama_store_and_hardlinks(tmp_path, family, monkeypatch):
     assert not any("hidden.gguf" in p for m in r["models"] for p in m["paths"])
 
 
+def test_finder_added_ollama_store_and_nulls(tmp_path, family, monkeypatch):
+    # issue #62: an Ollama store added by hand (not OLLAMA_MODELS), a manifest with "layers": null, and None in the list
+    store = tmp_path / "OLLAMA models"
+    blobs = store / "blobs"
+    blobs.mkdir(parents=True)
+    lib = store / "manifests" / "registry.ollama.ai" / "library"
+    (lib / "toy").mkdir(parents=True)
+    (lib / "empty").mkdir(parents=True)
+    (blobs / "sha256-aaaa").write_bytes(open(family["model"], "rb").read() + b"\0" * (1 << 20))
+    (lib / "toy" / "7b").write_text('{"layers": [{"mediaType": "application/vnd.ollama.image.model", "digest": "sha256:aaaa"}, null]}')
+    (lib / "empty" / "latest").write_text('{"layers": null}')
+    monkeypatch.setenv("OLLAMA_MODELS", str(tmp_path / "nowhere"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.delenv("HF_HOME", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    for added in ([str(store), None, 7], [str(blobs)]):          # the store, or its blobs folder
+        r = find_models(added, skip=None)
+        names = {m["name"]: m for m in r["models"]}
+        assert "toy:7b" in names and names["toy:7b"]["source"] == "Ollama"
+    assert "models" in find_models(None)                           # nothing added: no crash
+
+
 def test_test_models_are_models():
     files = sorted(glob.glob(os.path.join(MODELS, "*.gguf")))
     if not files:
